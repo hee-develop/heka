@@ -3,7 +3,6 @@
 package register
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"math"
@@ -387,33 +386,7 @@ func FinishRow(e Env, row ledger.Row, msg string) {
 	if _, err := os.Stat(filepath.Join(e.Home, ".git")); err != nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	git := func(args ...string) ([]byte, error) {
-		return exec.CommandContext(ctx, "git", append([]string{"-C", e.Home}, args...)...).Output()
-	}
-	// 이 호출이 다룬 항목의 파일(items/<id>.md)과 검토 목록(review/)에서 바뀐 것만 커밋한다.
-	// 손으로 고쳐 두고 아직 커밋하지 않은 다른 항목 파일이 엉뚱한 메시지의 커밋에 섞이지 않게 하려는 것이다.
-	// review 는 heka 만 쓰는 폴더라 통째로 본다. 없는 경로는 git status 가 무시한다.
-	cand := []string{"review"}
-	for _, id := range itemIDs(row) {
-		cand = append(cand, "items/"+id+".md")
-	}
-	out, err := git(append([]string{"status", "--porcelain", "-z", "--untracked-files=all", "--"}, cand...)...)
-	if err != nil {
-		ledger.LogError(e.Home, event, "git status 실패: "+err.Error(), e.Now)
-		return
-	}
-	paths := changedPaths(out)
-	if len(paths) == 0 {
-		return
-	}
-	for _, args := range [][]string{append([]string{"add", "-A", "--"}, paths...), append([]string{"commit", "-m", msg, "--"}, paths...)} {
-		if _, err := git(args...); err != nil {
-			ledger.LogError(e.Home, event, "git "+args[0]+" 실패: "+err.Error(), e.Now)
-			return
-		}
-	}
+	commitHome(e, event, msg, itemIDs(row))
 }
 
 // itemIDs 는 줄이 다룬 항목 파일의 id 다. 등록 판정(register_judge)은 항목 파일을 다루지 않고,
@@ -427,24 +400,6 @@ func itemIDs(row ledger.Row) []string {
 		ids = append(ids, in.ID)
 	}
 	return ids
-}
-
-// changedPaths 는 git status --porcelain -z 출력에서 바뀐 경로를 뽑는다.
-// 이름 바꾸기·복사 줄 뒤에 붙는 원래 경로는 건너뛴다.
-func changedPaths(out []byte) []string {
-	var paths []string
-	fields := strings.Split(string(out), "\x00")
-	for i := 0; i < len(fields); i++ {
-		f := fields[i]
-		if len(f) < 4 {
-			continue
-		}
-		paths = append(paths, f[3:])
-		if f[0] == 'R' || f[0] == 'C' {
-			i++
-		}
-	}
-	return paths
 }
 
 // Retire 는 항목 파일(items/<id>.md)을 지우고 색인을 다시 만들고 원장에 한 줄(이벤트 retire, 사유) 남긴다.
