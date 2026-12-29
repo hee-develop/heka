@@ -92,6 +92,12 @@ func whyLine(r ledger.Row) string {
 			line += " (오류)"
 		}
 	}
+	if j := r.SessJudge; j != nil {
+		line += fmt.Sprintf(" | 세션 판정: %s %d판 사건 %d", j.Session, j.Version, len(j.Events))
+		if j.Failed != "" {
+			line += " (실패: " + j.Failed + ")"
+		}
+	}
 	if r.Entry != "" {
 		line += " | 검토: " + r.Entry
 	}

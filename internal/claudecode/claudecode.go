@@ -203,10 +203,16 @@ func (h *handler) handle(ctx context.Context) (*specific, error) {
 	return h.subagentStart(ctx)
 }
 
+// Scopes 는 이 연결부가 작업 폴더에서 정하는 범위다. 끝난 세션을 판정할 때도 훅과 같은 범위를 쓰려고 함께 쓴다.
+func Scopes(cfg *config.Config, cwd string) []string {
+	scopes, _ := cfg.Locate(cwd)
+	return append(append([]string{}, scopes...), cfg.ClaudeCode.Scopes...)
+}
+
 // moment 는 연결부가 채우는 공통 값(범위, 저장소 이름, 오늘)을 넣은 순간이다.
 func (h *handler) moment(kind string) selector.Moment {
-	scopes, repo := h.cfg.Locate(h.in.Cwd)
-	scopes = append(append([]string{}, scopes...), h.cfg.ClaudeCode.Scopes...)
+	_, repo := h.cfg.Locate(h.in.Cwd)
+	scopes := Scopes(h.cfg, h.in.Cwd)
 	seen := session.Load(h.home, h.in.SessionID).Seen(h.in.AgentID)
 	return selector.Moment{Kind: kind, Scopes: scopes, Repo: repo, Seen: seen, Today: h.now.Format("2006-01-02")}
 }
@@ -331,15 +337,21 @@ func (h *handler) sessionStart(ctx context.Context) (*specific, error) {
 		return nil, err
 	}
 	h.record(res)
-	injs, err := h.claim(ctx, res.Injections, func(s *session.State) {
-		if h.in.TranscriptPath != "" {
-			s.Transcript = h.in.TranscriptPath
-		}
-	})
+	injs, err := h.claim(ctx, res.Injections, h.locate)
 	if err != nil {
 		return nil, err
 	}
 	return contextOut("SessionStart", injs), nil
+}
+
+// locate 는 세션이 어디서 열렸고 기록이 어디 있는지 적는다. 작업 폴더는 처음 것만 남긴다.
+func (h *handler) locate(s *session.State) {
+	if h.in.TranscriptPath != "" {
+		s.Transcript = h.in.TranscriptPath
+	}
+	if s.Cwd == "" {
+		s.Cwd = h.in.Cwd
+	}
 }
 
 func (h *handler) prompt(ctx context.Context) (*specific, error) {
@@ -353,9 +365,7 @@ func (h *handler) prompt(ctx context.Context) (*specific, error) {
 	}
 	err := session.Update(h.home, h.in.SessionID, func(s *session.State) {
 		s.EndTurn()
-		if h.in.TranscriptPath != "" {
-			s.Transcript = h.in.TranscriptPath
-		}
+		h.locate(s)
 	})
 	if err != nil {
 		return nil, err

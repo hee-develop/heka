@@ -40,6 +40,7 @@ type State struct {
 	Pending    []Delegation        `json:"pending"`               // 기다리는 위임. 오래된 것이 앞
 	StopBlocks int                 `json:"stop_blocks,omitempty"` // 턴 종료 검사가 되돌린 횟수
 	StopStreak map[string]int      `json:"stop_streak,omitempty"` // 항목 → 직전 턴 종료까지 연속으로 되돌린 횟수
+	Cwd        string              `json:"cwd,omitempty"`         // 세션을 연 작업 폴더. 판정 명령이 띄운 세션을 가리는 데 쓴다
 	Transcript string              `json:"transcript,omitempty"`  // 이 세션의 기록 파일 경로. 등록할 때 인용 대조에 쓴다(프롬프트 글은 남기지 않는다)
 }
 

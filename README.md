@@ -15,6 +15,7 @@ heka는 AI 에이전트가 일하는 각 순간에, 그 순간에 필요한 컨�
 - `heka review`: 판정이 올린 검토 목록을 보고 결정하며, `--json`·`apply`·`--notify` 가 있습니다(아래 "검토: heka review").
 - `heka why`, `heka list`, `heka stats`, `heka retire`: 원장과 항목을 들여다보고 항목을 은퇴시킵니다(아래 "원장과 항목 보기").
 - `heka judge-stats`: 원장에 남은 판정 시간을 모아 분포와 상한별로 잘릴 판정 수를 보입니다.
+- `heka judge-sessions`, `heka incidents`: 끝난 세션의 기록을 판정 명령에 물어 반복 실수를 원장에 남기고, 갈래별로 셉니다(아래 "반복 실수 측정").
 - `heka gui`: 원장과 항목을 보는 읽기 전용 화면을 로컬 서버로 엽니다(아래 "화면: heka gui").
 - `heka replay`: 기록해 둔 순간들을 선별기에 다시 넣어 전달·정밀도·침묵을 잽니다(아래 "재현: heka replay").
 - `heka mcp`: 조회·등록·표시를 위한 MCP 서버입니다(표준 입출력).
@@ -186,6 +187,33 @@ heka retire <id> --reason <글>
 - `list`: 항목의 id, 필수 여부, 조건(`when`), 범위, 확인 날짜, 기한. `--agent` 는 `when.agent` 에 그 종류가 걸린 항목, `--flagged` 는 원장에 `flag` 가 남은 항목만, `--violated N` 은 검사에 걸린 횟수와 `flag` 횟수의 합이 N 이상인 항목만 보입니다. 검증에 실패한 항목은 빼고 알립니다.
 - `stats`: 주입 횟수, 마지막 주입 시각, 예산·중복·판정으로 빠진 횟수, 결과물 검사에 걸린 횟수, `flag` 횟수와 마지막 사유. 훅의 줄만 셉니다(조회·등록 줄은 세지 않습니다).
 - `retire`: 항목 파일을 지우고 색인을 다시 만들고 원장에 `retire` 한 줄(사유 포함)을 남깁니다. `$HEKA_HOME` 에 `.git` 이 있으면 사유를 메시지로 커밋을 시도하며, 실패해도 성공입니다.
+
+## 반복 실수 측정: heka judge-sessions, heka incidents
+
+```
+heka judge-sessions [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--tz 시간대] [--limit N] [--dry-run] [--rejudge] [--json]
+heka judge-sessions --print-launchagent [--since YYYY-MM-DD] [--limit N] [--tz 시간대]
+heka incidents [--by day|week] [--split YYYY-MM-DD] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--tz 시간대] [--json] [--write]
+```
+
+`judge-sessions` 는 끝난 Claude Code 본체 세션의 기록을 모델에게 읽혀, 사용자가 고쳐 준 것과 알려진 규칙을 어긴 것을 찾습니다. 찾은 사건은 다시 한 번 물어 확인하고, 아래 세 갈래로 나누는 일은 코드가 시각을 견주어 합니다.
+
+- 전달됐는데 위반: 다루는 항목이 잘못한 행동보다 먼저 같은 세션에 전달됐습니다. 어긴 호출에서 처음 나온 글은 앞선 전달이 아닙니다.
+- 있는데 전달 안 됨: 항목이 등록돼 있었지만 그 전에 전달되지 않았습니다.
+- 미등록: 다루는 항목을 찾지 못했거나 그 행동 뒤에 등록됐습니다. 견줄 후보가 없던 것과 후보가 모두 아니라고 한 것을 나눠 보입니다. 검색이 찾지 못한 항목이 섞일 수 있습니다.
+
+두 번 물은 답이 갈린 것(불일치)은 사건 수에 넣지 않고 비율과 함께 따로 셉니다. 잘못한 행동이나 등록 시각을 알 수 없는 것(기준 모름)도 따로 보입니다. 날짜는 이 기계의 현지 시각으로 묶고 `--tz UTC` 처럼 바꿀 수 있습니다. 정의와 한계는 `docs/design.md` 5장에 있습니다.
+
+켜는 순서:
+
+1. `heka judge-sessions --dry-run --since <날짜>` 로 대상 세션 수, 글자 수, 호출 수를 봅니다. 모델을 부르지 않고 아무것도 쓰지 않습니다. 사건마다 한 번씩 드는 2차 호출은 이 숫자에 없습니다.
+2. `config.yaml` 의 `session_judge.command` 에 표준 입력으로 글을 받아 표준 출력에 JSON 을 쓰는 명령을 적습니다(`config.example.yaml` 참고). 세션 기록의 내용이 이 명령으로 넘어갑니다. heka 는 이 명령에 `HEKA_SHADOW=1` 을 넘기고 빈 폴더에서 띄웁니다. 명령이 그 변수를 지운다면 훅을 스스로 꺼야 합니다. 비어 있으면 꺼진 것이고 종료 코드 1 로 끝납니다.
+3. `heka judge-sessions --since <날짜> --limit 3` 처럼 조금만 돌려 보고, `$HEKA_HOME/audits/evidence/` 의 근거와 갈래가 맞는지 확인합니다. `heka why --last 50` 으로 판정 명령이 훅의 줄을 남기지 않았는지도 봅니다(남았다면 `(그림자)` 여야 합니다).
+4. 매일 밤 돌리려면 `--print-launchagent` 가 출력한 정의를 `~/Library/LaunchAgents/heka.judge-sessions.plist` 로 저장해 직접 등록합니다. heka 는 등록하지 않습니다. launchd 의 `PATH` 는 짧으므로 판정 명령은 절대 경로로 적습니다.
+
+원장에는 인용이 들어가지 않습니다. 근거(인용과 설명)는 `audits/evidence/` 에, 숫자만 든 보고서는 `audits/YYYY-MM-DD.md` 에 있습니다. 데이터 폴더를 git 으로 백업한다면 `audits/evidence/` 를 `.gitignore` 에 넣을지 정하세요.
+
+대상이 있는데 판정한 것이 없거나 커버리지가 `min_coverage` 보다 낮거나, 실패한 세션이 있거나, 기록을 읽지 못한 세션이 새로 드러나면 `judge-sessions` 는 종료 코드 1 로 끝나고, `review.notify_command` 가 있으면 알립니다. 실패한 세션은 다음 실행에서 다시 합니다. 읽지 못한 세션은 커버리지의 분모에 남습니다. 기록을 저장하지 않는 비대화형 실행은 Claude Code 의 `history.jsonl` 에 그 세션이 없는 것으로 가려 "자동 실행"으로 빼고 셉니다. 가릴 수 없으면 읽기 실패로 둡니다. 다른 판정이 돌고 있으면 "이미 실행 중"이라고 알리고 종료 코드 1 로 끝납니다. 지시문이나 모델을 바꿀 때는 `version` 을 올리고 `--rejudge` 로 다시 판정합니다.
 
 ## 화면: heka gui
 

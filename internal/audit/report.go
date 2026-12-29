@@ -1,0 +1,501 @@
+package audit
+
+import (
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/hee-develop/heka/internal/ledger"
+)
+
+const (
+	topItems      = 10 // 글에 보이는 항목과 실패의 수. JSON 에는 모두 있다
+	disputedWarn  = 30 // 불일치의 비율(%)이 이 이상이면 경고한다(잠정)
+	disputedLeast = 5  // 답이 이만큼은 있어야 비율을 본다
+)
+
+// Verdicts 는 필수 항목 판정의 수다.
+type Verdicts struct {
+	Kept       int `json:"kept"`
+	Violated   int `json:"violated"`
+	Split      int `json:"split"`
+	NA         int `json:"na"`
+	Unanswered int `json:"unanswered"`
+}
+
+func (v *Verdicts) add(verdict string) {
+	switch verdict {
+	case ledger.VerdictKept:
+		v.Kept++
+	case ledger.VerdictViolated:
+		v.Violated++
+	case ledger.VerdictSplit:
+		v.Split++
+	case ledger.VerdictNA:
+		v.NA++
+	default:
+		v.Unanswered++
+	}
+}
+
+// Bucket 은 기간 하나의 집계다.
+// 사건은 그 사건의 시각으로, 필수 항목의 판정은 세션이 끝난 시각으로 기간에 넣는다.
+// 세션은 활동한 기간마다 센다. 그래서 기간을 넘는 세션이 있으면 기간별 세션 수의 합은 전체보다 크다.
+type Bucket struct {
+	Label        string   `json:"label"`
+	Targets      int      `json:"targets"`               // 대상 세션
+	Judged       int      `json:"judged"`                // 그중 판정한 세션
+	Unreadable   int      `json:"unreadable"`            // 그중 기록을 읽지 못한 세션
+	OnePrompt    int      `json:"unreadable_one_prompt"` // unreadable 가운데 프롬프트가 한 번 이하인 것. 자동 실행이 섞였을 수 있다
+	Coverage     int      `json:"coverage_percent"`
+	Failed       int      `json:"failed"` // 마지막 시도가 실패해 다시 해야 하는 세션
+	Delivered    int      `json:"delivered"`
+	Changed      int      `json:"delivered_changed"` // delivered 가운데 전달한 뒤에 항목 파일이 바뀐 것
+	NotDelivered int      `json:"not_delivered"`
+	Unregistered int      `json:"unregistered"`
+	NoCandidate  int      `json:"unregistered_no_candidate"` // unregistered 가운데 견줄 후보가 하나도 없던 것
+	NoneMatched  int      `json:"unregistered_none_matched"` // unregistered 가운데 후보가 모두 아니라고 한 것
+	TimeUnknown  int      `json:"time_unknown"`
+	NoAction     int      `json:"time_unknown_no_action"` // time_unknown 가운데 잘못한 행동을 가리키지 못한 것
+	Disputed     int      `json:"disputed"`
+	FirstMissed  int      `json:"disputed_first_missed"` // disputed 가운데 1차가 놓친 전달된 항목을 2차가 고른 것
+	DisputedRate int      `json:"disputed_percent"`      // 찾은 것(사건과 불일치) 가운데 불일치
+	Incidents    int      `json:"incidents"`             // 세 갈래와 기준 모름의 합. 불일치는 넣지 않는다
+	PerSession   float64  `json:"incidents_per_session"`
+	Corrections  int      `json:"user_corrections"`     // incidents 가운데 사용자 교정
+	Violations   int      `json:"rule_violations"`      // incidents 가운데 알려진 규칙 위반
+	Both         int      `json:"also_violation"`       // 사용자 교정 가운데 위반으로도 잡힌 것
+	Unmerged     int      `json:"same_action_unmerged"` // 교정과 위반이 함께 남은 행동의 수. 한쪽에 항목이 없어 합치지 못한 것이라, 같은 잘못이 두 건일 수 있다
+	Items        Verdicts `json:"items"`
+}
+
+func (b *Bucket) event(e ledger.JudgedEvent) {
+	switch e.Bucket {
+	case ledger.BucketDelivered:
+		b.Delivered++
+		if e.ItemChanged {
+			b.Changed++
+		}
+	case ledger.BucketNotDelivered:
+		b.NotDelivered++
+	case ledger.BucketUnregistered:
+		b.Unregistered++
+		switch e.Why {
+		case ledger.WhyNoCandidate:
+			b.NoCandidate++
+		case ledger.WhyNoneMatched:
+			b.NoneMatched++
+		}
+	case ledger.BucketTimeUnknown:
+		b.TimeUnknown++
+		if e.Why == ledger.WhyNoAction {
+			b.NoAction++
+		}
+	default:
+		b.Disputed++
+		if e.Why == ledger.WhyFirstMissed {
+			b.FirstMissed++
+		}
+		return
+	}
+	b.Incidents++
+	if e.AlsoViolation {
+		b.Both++
+	}
+	if e.Kind == ledger.KindUserCorrection {
+		b.Corrections++
+	} else {
+		b.Violations++
+	}
+}
+
+func (b *Bucket) close() {
+	if b.Targets > 0 {
+		b.Coverage = b.Judged * 100 / b.Targets
+	}
+	if n := b.Incidents + b.Disputed; n > 0 {
+		b.DisputedRate = b.Disputed * 100 / n
+	}
+	if b.Judged > 0 {
+		b.PerSession = float64(b.Incidents) / float64(b.Judged)
+	}
+}
+
+// ItemCount 는 필수 항목 하나의 판정 수다.
+type ItemCount struct {
+	ID string `json:"id"`
+	Verdicts
+}
+
+// Failure 는 마지막 시도가 실패한 세션이다. 긴 세션이 늘 빠지는지 보려고 크기를 함께 적는다.
+type Failure struct {
+	Session string `json:"session"`
+	Kind    string `json:"kind"`
+	Chars   int    `json:"chars"` // 세션 기록의 글자 수
+	Calls   int    `json:"calls"` // 실패할 때까지 부른 수
+}
+
+// Report 는 집계 결과다. Zone 은 날짜를 묶은 시간대다.
+type Report struct {
+	Zone     string      `json:"zone"`
+	Since    string      `json:"since,omitempty"`
+	Until    string      `json:"until,omitempty"`
+	Warnings []string    `json:"warnings"`
+	Total    Bucket      `json:"total"`
+	By       string      `json:"by,omitempty"`
+	Periods  []Bucket    `json:"periods,omitempty"`
+	Split    string      `json:"split,omitempty"`
+	Halves   []Bucket    `json:"halves,omitempty"`
+	Items    []ItemCount `json:"items"`
+	Versions map[int]int `json:"versions"` // 판 → 그 판으로 센 세션 수
+	Stale    int         `json:"stale"`    // 판정 뒤에 늘어났거나 옛 판이라 다시 판정할 세션
+	Failures []Failure   `json:"failures"`
+	Median   int         `json:"judged_median_chars"` // 판정한 세션의 기록 글자 수의 중앙값
+	Excluded Excluded    `json:"excluded"`
+}
+
+// Options 는 집계를 나누는 법이다. By 는 day|week 또는 빈 값, Split 은 YYYY-MM-DD 또는 빈 값이다.
+type Options struct {
+	By, Split   string
+	MinCoverage int
+	Version     int
+}
+
+type span struct {
+	b  Bucket
+	rg Range
+}
+
+// owners 는 메시지마다 어느 세션의 사건을 셀지 정한다. 이어진 세션은 앞의 메시지를 함께 가지므로 같은 잘못이 두 번 판정된다.
+// 더 늦게 판정한 세션이 더 많은 원장을 보았으므로 그쪽의 것을 남긴다. 다만 불일치는 확인된 사건이 어느 세션에도 없는 메시지에서만 임자를 정한다.
+func owners(sessions []*Session) map[string]*Session {
+	confirmed, disputed := map[string]*Session{}, map[string]*Session{}
+	for _, s := range sessions {
+		if s.Judged == nil {
+			continue
+		}
+		for _, e := range s.Judged.Events {
+			m := confirmed
+			if e.Bucket == ledger.BucketDisputed {
+				m = disputed
+			}
+			for _, u := range []string{e.UUID, e.Action} {
+				if o := m[u]; u != "" && (o == nil || !s.JudgedAt.Before(o.JudgedAt)) {
+					m[u] = s
+				}
+			}
+		}
+	}
+	maps.Copy(disputed, confirmed)
+	return disputed
+}
+
+// unmerged 는 교정과 위반이 따로 남은 행동마다 그 시각을 돌려준다. 항목까지 같으면 이미 하나로 합쳐졌고, 둘 다 항목이 있으면 다른 잘못이다.
+func unmerged(events []ledger.JudgedEvent) (at []string) {
+	type kinds struct{ correction, violation, bare bool }
+	seen := map[string]*kinds{}
+	var order []ledger.JudgedEvent
+	for _, e := range events {
+		if e.Action == "" || e.Bucket == ledger.BucketDisputed {
+			continue
+		}
+		k := seen[e.Action]
+		if k == nil {
+			k = &kinds{}
+			seen[e.Action] = k
+			order = append(order, e)
+		}
+		k.correction = k.correction || e.Kind == ledger.KindUserCorrection
+		k.violation = k.violation || e.Kind == ledger.KindRuleViolation
+		k.bare = k.bare || e.Item == ""
+	}
+	for _, e := range order {
+		if k := seen[e.Action]; k.correction && k.violation && k.bare {
+			at = append(at, e.TS)
+		}
+	}
+	return at
+}
+
+func median(ns []int) int {
+	if len(ns) == 0 {
+		return 0
+	}
+	slices.Sort(ns)
+	return ns[len(ns)/2]
+}
+
+// zone 은 시간대의 이름과 UTC 와의 차이다.
+func zone(loc *time.Location, now time.Time) string {
+	name, _ := now.In(loc).Zone()
+	return name + " (UTC" + now.In(loc).Format("-07:00") + ")"
+}
+
+// Aggregate 는 훑은 세션의 판정을 모은다.
+func Aggregate(sc Scanned, o Options) Report {
+	r := Report{Zone: zone(sc.Range.loc(), time.Now()), Failures: []Failure{}, Since: sc.Range.Since, Until: sc.Range.Until, By: o.By, Split: o.Split, Warnings: []string{}, Items: []ItemCount{},
+		Versions: map[int]int{}, Excluded: sc.Excluded}
+	total := []*span{{b: Bucket{Label: "전체"}, rg: sc.Range}}
+	var periods, halves []*span
+	if o.By != "" {
+		periods = spans(sc, o.By)
+	}
+	if o.Split != "" {
+		d, _ := time.Parse("2006-01-02", o.Split)
+		halves = []*span{
+			{b: Bucket{Label: o.Split + " 앞"}, rg: Range{Since: sc.Range.Since, Until: earlier(d.AddDate(0, 0, -1).Format(time.DateOnly), sc.Range.Until)}},
+			{b: Bucket{Label: o.Split + " 부터"}, rg: Range{Since: max(o.Split, sc.Range.Since), Until: sc.Range.Until}},
+		}
+	}
+	all := slices.Concat(total, periods, halves)
+	owner := owners(sc.Sessions)
+	// on 은 그 시각이 드는 기간마다 센다. 시각을 모르면 세션이 끝난 시각으로 본다.
+	on := func(ts string, s *Session, count func(*Bucket)) {
+		d := sc.Range.day(s.End)
+		if t := parseTS(ts); !t.IsZero() {
+			d = sc.Range.day(t)
+		}
+		for _, p := range all {
+			if sc.Range.has(d) && p.rg.has(d) {
+				count(&p.b)
+			}
+		}
+	}
+	var judgedChars []int
+	items := map[string]*ItemCount{}
+	for _, s := range sc.Sessions {
+		for _, p := range all {
+			if !p.rg.any(s.days) {
+				continue
+			}
+			p.b.Targets++
+			if s.Judged != nil {
+				p.b.Judged++
+			}
+			if s.State == StateUnreadable {
+				p.b.Unreadable++
+				if s.Prompts <= 1 {
+					p.b.OnePrompt++
+				}
+			}
+			if s.Failure != nil {
+				p.b.Failed++
+			}
+		}
+		if f := s.Failure; f != nil {
+			r.Failures = append(r.Failures, Failure{s.ID, f.Failed, f.Chars, f.Calls})
+		}
+		if s.State == StateGrown || s.State == StateOutdated {
+			r.Stale++
+		}
+		if s.Judged == nil {
+			continue
+		}
+		r.Versions[s.Judged.Version]++
+		judgedChars = append(judgedChars, s.Judged.Chars)
+		var mine []ledger.JudgedEvent
+		for _, e := range s.Judged.Events {
+			if o := owner[e.UUID]; o != nil && o != s {
+				continue
+			}
+			if o := owner[e.Action]; o != nil && o != s {
+				continue
+			}
+			mine = append(mine, e)
+			on(e.TS, s, func(b *Bucket) { b.event(e) })
+		}
+		for _, ts := range unmerged(mine) {
+			on(ts, s, func(b *Bucket) { b.Unmerged++ })
+		}
+		for _, it := range s.Judged.Items {
+			d := sc.Range.day(s.End)
+			if !sc.Range.has(d) {
+				continue
+			}
+			for _, p := range all {
+				if p.rg.has(d) {
+					p.b.Items.add(it.Verdict)
+				}
+			}
+			if items[it.ID] == nil {
+				items[it.ID] = &ItemCount{ID: it.ID}
+			}
+			items[it.ID].add(it.Verdict)
+		}
+	}
+	out := func(ps []*span) (bs []Bucket) {
+		for _, p := range ps {
+			p.b.close()
+			bs = append(bs, p.b)
+		}
+		return bs
+	}
+	r.Total, r.Periods, r.Halves = out(total)[0], out(periods), out(halves)
+	for _, c := range items {
+		r.Items = append(r.Items, *c)
+	}
+	r.Median = median(judgedChars)
+	slices.SortStableFunc(r.Failures, func(a, b Failure) int { return b.Chars - a.Chars })
+	slices.SortFunc(r.Items, func(a, b ItemCount) int {
+		for _, d := range []int{b.Violated - a.Violated, b.Split - a.Split, b.Kept - a.Kept} {
+			if d != 0 {
+				return d
+			}
+		}
+		return strings.Compare(a.ID, b.ID)
+	})
+	r.warn(o)
+	return r
+}
+
+// earlier 는 앞선 날짜다. 빈 값은 끝이 없다는 뜻이다.
+func earlier(a, b string) string {
+	if b != "" && b < a {
+		return b
+	}
+	return a
+}
+
+// spans 는 활동이 있었던 날 또는 주(월요일부터)를 순서대로 만든다.
+func spans(sc Scanned, by string) []*span {
+	from := map[string]Range{}
+	for _, s := range sc.Sessions {
+		for day := range s.days {
+			d, err := time.Parse(time.DateOnly, day)
+			if err != nil || !sc.Range.has(day) {
+				continue
+			}
+			last := d
+			if by == "week" {
+				d = d.AddDate(0, 0, -(int(d.Weekday())+6)%7)
+				last = d.AddDate(0, 0, 6)
+			}
+			label := d.Format(time.DateOnly)
+			// 범위의 끝에 걸친 주는 범위 안쪽만 센다.
+			from[label] = Range{Since: max(label, sc.Range.Since), Until: earlier(last.Format(time.DateOnly), sc.Range.Until)}
+		}
+	}
+	var out []*span
+	for label, rg := range from {
+		out = append(out, &span{b: Bucket{Label: label}, rg: rg})
+	}
+	slices.SortFunc(out, func(a, b *span) int { return strings.Compare(a.b.Label, b.b.Label) })
+	return out
+}
+
+func (r *Report) warn(o Options) {
+	t := r.Total
+	add := func(f string, a ...any) { r.Warnings = append(r.Warnings, fmt.Sprintf(f, a...)) }
+	switch {
+	case t.Targets > 0 && t.Judged == 0:
+		add("대상 세션 %d개 가운데 판정한 것이 없습니다. 아래의 0 은 사건이 없다는 뜻이 아닙니다.", t.Targets)
+	case t.Targets > 0 && t.Coverage < o.MinCoverage:
+		add("커버리지가 낮습니다: 대상 %d개 가운데 %d개만 판정했습니다(%d%%, 기준 %d%%).", t.Targets, t.Judged, t.Coverage, o.MinCoverage)
+	}
+	if t.Unreadable > 0 {
+		add("기록을 읽지 못한 세션이 %d개 있습니다(파일이나 경로가 없거나 형식을 알아보지 못함). 그중 프롬프트가 한 번 이하인 것이 %d개입니다. 거기서 난 사건은 아래에 없습니다.", t.Unreadable, t.OnePrompt)
+	}
+	if t.Failed > 0 {
+		add("마지막 판정이 실패한 세션이 %d개 있습니다. 다음 실행에서 다시 시도합니다.", t.Failed)
+	}
+	if t.DisputedRate >= disputedWarn && t.Incidents+t.Disputed >= disputedLeast {
+		add("두 번 물은 답이 갈린 비율이 높습니다: 찾은 %d건 가운데 %d건(%d%%). 사건 수를 믿기 전에 근거 파일을 보세요.", t.Incidents+t.Disputed, t.Disputed, t.DisputedRate)
+	}
+	if len(r.Versions) > 1 {
+		add("서로 다른 판으로 판정한 세션이 섞여 있어 앞뒤를 견주기 어렵습니다. --rejudge 로 다시 판정하세요.")
+	} else if n := len(r.Versions); n == 1 && r.Versions[o.Version] == 0 {
+		add("모든 세션이 지금 설정의 판(%d)이 아닌 판으로 판정돼 있습니다.", o.Version)
+	}
+}
+
+// LowCoverage 는 대상이 있는데 판정이 없거나 기준보다 적은가다.
+func (r Report) LowCoverage(min int) bool {
+	return r.Total.Targets > 0 && (r.Total.Judged == 0 || r.Total.Coverage < min)
+}
+
+// Text 는 사람이 읽는 보고서다. 마크다운이고 숫자와 항목 id 만 든다.
+func (r Report) Text() string {
+	var b strings.Builder
+	for _, w := range r.Warnings {
+		b.WriteString("> 경고: " + w + "\n")
+	}
+	if len(r.Warnings) > 0 {
+		b.WriteString("\n")
+	}
+	rg := "전체 기간"
+	if r.Since != "" || r.Until != "" {
+		rg = strings.TrimSpace(orAll(r.Since, "처음") + " 부터 " + orAll(r.Until, "지금") + " 까지")
+	}
+	fmt.Fprintf(&b, "# 반복 실수 집계\n\n%s. 날짜는 %s 로 묶었다\n\n", rg, r.Zone)
+	t := r.Total
+	fmt.Fprintf(&b, "- 세션: 대상 %d, 판정 %d (커버리지 %d%%), 읽기 실패 %d(그중 프롬프트 한 번 이하 %d), 마지막 시도 실패 %d, 다시 판정할 것 %d\n", t.Targets, t.Judged, t.Coverage, t.Unreadable, t.OnePrompt, t.Failed, r.Stale)
+	fmt.Fprintf(&b, "- 사건: %d (세션당 %.2f). 사용자 교정 %d(그중 위반으로도 잡힘 %d), 알려진 규칙 위반 %d\n", t.Incidents, t.PerSession, t.Corrections, t.Both, t.Violations)
+	fmt.Fprintf(&b, "- 한 행동에 교정과 위반이 따로 남은 것: %d. 한쪽에 항목이 없어 합치지 못했고, 같은 잘못이 두 건으로 세였을 수 있다\n", t.Unmerged)
+	fmt.Fprintf(&b, "- 불일치: %d (찾은 것의 %d%%). 사건 수에 넣지 않았다. 그중 1차가 놓친 전달된 항목을 2차가 고른 것 %d\n", t.Disputed, t.DisputedRate, t.FirstMissed)
+	fmt.Fprintf(&b, "- 전달됐는데 위반 %d 가운데 전달 뒤 항목이 바뀐 것: %d\n", t.Delivered, t.Changed)
+	fmt.Fprintf(&b, "- 미등록 %d: 후보가 없던 것 %d, 후보가 모두 아니라고 한 것 %d, 행동 뒤에 등록된 것 %d. 검색이 찾지 못한 항목이 섞일 수 있다\n",
+		t.Unregistered, t.NoCandidate, t.NoneMatched, t.Unregistered-t.NoCandidate-t.NoneMatched)
+	fmt.Fprintf(&b, "- 기준 모름 %d: 잘못한 행동을 가리키지 못함 %d, 등록 시각을 모름 %d\n", t.TimeUnknown, t.NoAction, t.TimeUnknown-t.NoAction)
+	v := t.Items
+	fmt.Fprintf(&b, "- 전달된 필수 항목: 지킴 %d, 어김 %d, 갈림 %d, 해당 없음 %d, 답 없음 %d\n", v.Kept, v.Violated, v.Split, v.NA, v.Unanswered)
+	fmt.Fprintf(&b, "- 제외: %s\n", r.Excluded.Text())
+	var vs []string
+	for k := range r.Versions {
+		vs = append(vs, fmt.Sprintf("%d판 %d개", k, r.Versions[k]))
+	}
+	slices.Sort(vs)
+	fmt.Fprintf(&b, "- 판: %s\n\n", orAll(strings.Join(vs, ", "), "없음"))
+	table := func(title string, bs []Bucket) {
+		fmt.Fprintf(&b, "## %s\n\n| 기간 | 대상 | 판정 | 읽기 실패 | 커버리지 | 전달됐는데 위반 | 있는데 전달 안 됨 | 미등록 | 기준 모름 | 불일치 | 사건 | 세션당 | 지킴 | 어김 | 갈림 |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n", title)
+		for _, x := range bs {
+			fmt.Fprintf(&b, "| %s | %d | %d | %d | %d%% | %d | %d | %d | %d | %d | %d | %.2f | %d | %d | %d |\n", x.Label, x.Targets, x.Judged, x.Unreadable, x.Coverage,
+				x.Delivered, x.NotDelivered, x.Unregistered, x.TimeUnknown, x.Disputed, x.Incidents, x.PerSession, x.Items.Kept, x.Items.Violated, x.Items.Split)
+		}
+		b.WriteString("\n")
+	}
+	table("갈래", []Bucket{t})
+	if r.Split != "" {
+		table("날짜 앞뒤", r.Halves)
+	}
+	if r.By != "" {
+		table(map[string]string{"day": "날마다", "week": "주마다(월요일부터)"}[r.By], r.Periods)
+	}
+	if len(r.Failures) > 0 {
+		fmt.Fprintf(&b, "## 실패한 세션 (긴 순서)\n\n판정한 세션의 기록은 중앙값 %d자다.\n\n| 기록 글자 | 부른 수 | 까닭 |\n|---|---|---|\n", r.Median)
+		for _, f := range r.Failures[:min(len(r.Failures), topItems)] {
+			fmt.Fprintf(&b, "| %d | %d | %s |\n", f.Chars, f.Calls, f.Kind)
+		}
+		b.WriteString("\n")
+	}
+	if len(r.Items) > 0 {
+		b.WriteString("## 필수 항목 (어김이 많은 순서)\n\n| 항목 | 어김 | 갈림 | 지킴 | 해당 없음 | 답 없음 |\n|---|---|---|---|---|---|\n")
+		for _, i := range r.Items[:min(len(r.Items), topItems)] {
+			fmt.Fprintf(&b, "| %s | %d | %d | %d | %d | %d |\n", i.ID, i.Violated, i.Split, i.Kept, i.NA, i.Unanswered)
+		}
+		if n := len(r.Items) - topItems; n > 0 {
+			fmt.Fprintf(&b, "\n그 밖에 %d개 (--json 으로 모두 봅니다)\n", n)
+		}
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
+func orAll(s, empty string) string {
+	if s == "" {
+		return empty
+	}
+	return s
+}
+
+// WriteReport 는 보고서를 audits/YYYY-MM-DD.md 로 쓴다. 같은 날 다시 쓰면 덮어쓴다.
+func WriteReport(home string, r Report, now time.Time) (string, error) {
+	p := filepath.Join(home, "audits", now.Format("2006-01-02")+".md")
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return "", err
+	}
+	return p, os.WriteFile(p, []byte(r.Text()), 0o644)
+}
