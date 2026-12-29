@@ -5,18 +5,27 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/hee-develop/heka/internal/claudecode"
 	"github.com/hee-develop/heka/internal/item"
-	"github.com/hee-develop/heka/internal/ledger"
 )
 
 var kindNames = map[string]string{claudecode.EntryUser: "사용자", claudecode.EntryAssistant: "에이전트", claudecode.EntryTool: "도구 호출"}
 
 func ref(i int) string { return fmt.Sprintf("m%d", i+1) }
+
+// place 는 답에 적힌 자리(m12)의 토막 번호다. 자리가 아니거나 기록에 없으면 -1 이다.
+func place(s string, entries []claudecode.Entry) int {
+	n, err := strconv.Atoi(strings.TrimPrefix(trimmed(s), "m"))
+	if err != nil || n < 1 || n > len(entries) {
+		return -1
+	}
+	return n - 1
+}
 
 func block(i int, e claudecode.Entry, note, text string) string {
 	return fmt.Sprintf("[%s] %s%s\n%s\n", ref(i), kindNames[e.Kind], note, text)
@@ -91,8 +100,12 @@ type shown struct {
 func (s *Session) firstInput(instruction string, items map[string]*item.Item, chunks []chunk, n, limit int) (string, []shown) {
 	c, entries := chunks[n], s.Rec.Entries
 	var ids []string
-	for id, t := range s.delivered {
-		if items[id] != nil && (n == len(chunks)-1 || t.Before(entries[c.to].Time)) {
+	first := map[string]time.Time{}
+	for id, ds := range s.delivered {
+		for _, d := range ds {
+			earliest(first, id, d.at)
+		}
+		if items[id] != nil && (n == len(chunks)-1 || first[id].Before(entries[c.to].Time)) {
 			ids = append(ids, id)
 		}
 	}
@@ -106,7 +119,7 @@ func (s *Session) firstInput(instruction string, items map[string]*item.Item, ch
 		if it.Must {
 			must = "예"
 		}
-		if i := slices.IndexFunc(entries, func(e claudecode.Entry) bool { return e.Time.After(s.delivered[id]) }); i > 0 {
+		if i := slices.IndexFunc(entries, func(e claudecode.Entry) bool { return e.Began.After(first[id]) }); i > 0 {
 			at = ref(i) + " 부터"
 		}
 		fmt.Fprintf(&b, "- id: %s\n  필수: %s\n  전달: %s\n  주입문: %s\n", id, must, at, trimmed(it.Text))
@@ -126,6 +139,7 @@ func (s *Session) firstInput(instruction string, items map[string]*item.Item, ch
 type firstEvent struct {
 	Kind        string `json:"kind"`
 	Ref         string `json:"ref"`
+	Action      string `json:"action"`
 	Quote       string `json:"quote"`
 	Description string `json:"description"`
 	Item        string `json:"item"`
@@ -174,7 +188,7 @@ const (
 	aroundBefore = 8
 	aroundAfter  = 4
 	aroundRunes  = 2000  // 사건이 아닌 둘레 토막은 앞부분만 보인다
-	eventRunes   = 20000 // 사건 토막의 상한
+	eventRunes   = 20000 // 사건이 드러난 토막과 잘못한 행동의 상한
 )
 
 func head(s string, n int) string {
@@ -185,12 +199,25 @@ func head(s string, n int) string {
 }
 
 // confirmInput 은 사건 하나를 다시 묻는 2차 입력이다. 1차가 고른 항목은 알려 주지 않는다.
-func confirmInput(instruction string, entries []claudecode.Entry, at int, ev firstEvent, cands []*item.Item) string {
+// at 은 사건이 드러난 자리, act 는 잘못한 행동의 자리(모르면 -1)다.
+func confirmInput(instruction string, entries []claudecode.Entry, at, act int, ev firstEvent, cands []*item.Item) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s\n\n[사건]\n종류: %s\n자리: %s\n인용: %s\n설명: %s\n\n[기록]\n", strings.TrimRight(instruction, "\n"), ev.Kind, ref(at), ev.Quote, ev.Description)
-	for i := max(0, at-aroundBefore); i <= min(len(entries)-1, at+aroundAfter); i++ {
+	wrong := "모름"
+	if act >= 0 {
+		wrong = ref(act)
+	}
+	fmt.Fprintf(&b, "%s\n\n[사건]\n종류: %s\n자리: %s\n잘못한 행동: %s\n인용: %s\n설명: %s\n\n[기록]\n", strings.TrimRight(instruction, "\n"), ev.Kind, ref(at), wrong, ev.Quote, ev.Description)
+	last := -1
+	for i := range entries {
+		if (i < at-aroundBefore || i > at+aroundAfter) && (act < 0 || i < act-1 || i > act+1) {
+			continue
+		}
+		if last >= 0 && i > last+1 {
+			b.WriteString("(사이의 토막은 줄임)\n")
+		}
+		last = i
 		n := aroundRunes
-		if i == at {
+		if i == at || i == act {
 			n = eventRunes
 		}
 		b.WriteString(block(i, entries[i], "", head(entries[i].Text, n)))
@@ -229,19 +256,4 @@ func (s *Session) Plan(instruction string, items map[string]*item.Item, limit in
 	}
 	p.Calls = len(chunks)
 	return p
-}
-
-// cutoffs 는 사건이 일어나기 전으로 볼 시각이다. 이 시각보다 먼저 전달되거나 등록됐어야 "알고도" 또는 "있는데"가 된다.
-// 사용자 교정은 잘못이 그 메시지보다 앞에 있었으므로, 메시지 앞의 마지막 응답이나 도구 호출의 시각을 쓴다.
-// 교정하는 말 때문에 그제야 전달되거나 등록된 항목을 "알고도 어김"으로 세지 않기 위해서다. 앞에 그런 토막이 없으면 빈 시각이다.
-func cutoff(entries []claudecode.Entry, at int, kind string) time.Time {
-	if kind != ledger.KindUserCorrection || entries[at].Kind != claudecode.EntryUser {
-		return entries[at].Time
-	}
-	for i := at - 1; i >= 0; i-- {
-		if entries[i].Kind != claudecode.EntryUser {
-			return entries[i].Time
-		}
-	}
-	return time.Time{}
 }

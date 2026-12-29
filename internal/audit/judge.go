@@ -11,8 +11,10 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/hee-develop/heka/internal/action"
+	"github.com/hee-develop/heka/internal/claudecode"
 	"github.com/hee-develop/heka/internal/config"
 	"github.com/hee-develop/heka/internal/index"
 	"github.com/hee-develop/heka/internal/item"
@@ -67,13 +69,14 @@ func (j *Judge) Close() { j.ix.Close() }
 // EvidenceEvent 는 사람이 확인할 사건의 근거다. 원장에 없는 인용과 설명이 여기에만 있다.
 type EvidenceEvent struct {
 	ledger.JudgedEvent
-	Quote       string `json:"quote"`
-	QuoteFound  bool   `json:"quote_found"` // 인용이 그 토막에 글자 그대로 있는가
-	Description string `json:"description"`
-	FirstItem   string `json:"first_item"`
-	Real        *bool  `json:"real,omitempty"`
-	SecondItem  string `json:"second_item"`
-	Reason      string `json:"reason"`
+	Quote       string   `json:"quote"`
+	QuoteFound  bool     `json:"quote_found"` // 인용이 그 토막에 글자 그대로 있는가
+	Description string   `json:"description"`
+	FirstItem   string   `json:"first_item"`
+	Real        *bool    `json:"real,omitempty"`
+	SecondItem  string   `json:"second_item"`
+	Reason      string   `json:"reason"`
+	Also        []string `json:"also,omitempty"` // 같은 행동과 항목이라 이 사건에 합친 다른 답의 설명
 }
 
 // Evidence 는 세션 하나의 근거 파일이다.
@@ -98,6 +101,9 @@ func (j *Judge) Run(ctx context.Context, s *Session, now time.Time) error {
 		Events: []ledger.JudgedEvent{}, Items: []ledger.JudgedItem{}}
 	ev := &Evidence{Session: s.ID, Version: sj.Version, Transcript: s.Path, Events: []EvidenceEvent{}, Items: sj.Items}
 	start := time.Now()
+	for _, e := range s.Rec.Entries {
+		sj.Chars += utf8.RuneCountInString(e.Text)
+	}
 	why, err := j.judge(ctx, s, sj, ev)
 	sj.MS = time.Since(start).Milliseconds()
 	version := "v" + strconv.Itoa(sj.Version)
@@ -121,9 +127,12 @@ func (j *Judge) Run(ctx context.Context, s *Session, now time.Time) error {
 	if lerr := ledger.Append(j.home, ledger.Row{Event: ledger.SessionJudgeEvent, Moment: "judge-sessions", SessJudge: sj}, now); lerr != nil {
 		return fmt.Errorf("원장 쓰기 실패: %w", lerr)
 	}
-	s.LastFailed = err != nil
+	s.Failure = nil
+	if err != nil {
+		s.Failure = sj
+	}
 	if err == nil {
-		s.Judged, s.State = sj, StateDone
+		s.Judged, s.JudgedAt, s.State = sj, now, StateDone
 	} else if s.Judged == nil {
 		s.State = StateFailed
 	}
@@ -143,7 +152,7 @@ func writeEvidence(path string, ev *Evidence) error {
 
 func (j *Judge) ask(ctx context.Context, sj *ledger.SessionJudge, in string) (string, string, error) {
 	sj.Calls++
-	out, err := judge.RunCommand(ctx, j.cfg.SessionJudge.Command, j.cfg.SessionJudge.Timeout, in)
+	out, err := judge.RunIsolated(ctx, j.cfg.SessionJudge.Command, j.cfg.SessionJudge.Timeout, in)
 	switch {
 	case judge.IsTimeout(err):
 		return "", "timeout", err
@@ -158,8 +167,7 @@ func (j *Judge) judge(ctx context.Context, s *Session, sj *ledger.SessionJudge, 
 	c := j.cfg.SessionJudge
 	entries := s.Rec.Entries
 	chunks := split(entries, c.ChunkChars)
-	type key struct{ uuid, kind, item string }
-	done := map[key]bool{}
+	done := map[firstEvent]bool{}
 	answers := map[string][]string{} // 필수 항목 → 조각마다의 답
 	for n, ch := range chunks {
 		in, list := s.firstInput(c.Instruction, j.items, chunks, n, c.ChunkChars)
@@ -189,8 +197,7 @@ func (j *Judge) judge(ctx context.Context, s *Session, sj *ledger.SessionJudge, 
 			}
 		}
 		for _, fe := range *a.Events {
-			at, _ := strconv.Atoi(strings.TrimPrefix(fe.Ref, "m"))
-			at--
+			at := place(fe.Ref, entries)
 			if at >= 0 && at < ch.from {
 				continue // 참고로 붙인 앞 조각의 것이다. 그 조각에서 이미 물었다
 			}
@@ -208,28 +215,68 @@ func (j *Judge) judge(ctx context.Context, s *Session, sj *ledger.SessionJudge, 
 				ev.Events = append(ev.Events, e)
 				continue
 			}
-			k := key{entries[at].UUID, fe.Kind, fe.Item}
-			if done[k] {
-				continue
+			if done[fe] {
+				continue // 글자까지 같은 답이다
 			}
-			done[k] = true
+			done[fe] = true
+			act := place(fe.Action, entries)
+			if act > at || (act >= 0 && entries[act].Kind == claudecode.EntryUser) {
+				act = -1 // 드러난 뒤의 것이나 사용자의 말은 잘못한 행동일 수 없다
+			}
 			e.UUID, e.TS = entries[at].UUID, formatTS(entries[at].Time)
+			if act >= 0 {
+				e.Action, e.TS = entries[act].UUID, formatTS(entries[act].Time)
+			}
 			e.QuoteFound = trimmed(fe.Quote) != "" && strings.Contains(entries[at].Text, trimmed(fe.Quote))
-			if why, err := j.confirm(ctx, s, sj, fe, at, saw, &e); err != nil {
+			if why, err := j.confirm(ctx, s, sj, fe, at, act, saw, &e); err != nil {
 				return why, err
 			}
-			ev.Events = append(ev.Events, e)
+			ev.Events = merge(ev.Events, e)
 		}
 	}
 	sj.Items = settle(answers, ev.Events)
 	return "", nil
 }
 
-// confirm 은 사건 하나를 다시 물어 갈래를 정한다.
-func (j *Judge) confirm(ctx context.Context, s *Session, sj *ledger.SessionJudge, fe firstEvent, at int, saw map[string]bool, e *EvidenceEvent) (string, error) {
-	entry := s.Rec.Entries[at]
-	res, err := lookup.Find(j.ix, j.cfg, lookup.Query{Text: fe.Description, Scopes: lookup.Scopes(j.cfg, nil, s.Rec.Cwd),
-		Budget: math.MaxInt32, Today: day(entry.Time)})
+// merge 는 사건을 더한다. 잘못한 행동과 확정한 항목이 모두 같으면 같은 사건이라 하나로 합치고, 종류가 다르면 교정으로 둔다.
+// 다루는 항목이 없는 사건은 서로 같은 것인지 알 수 없어 합치지 않는다. 행동을 모르면 드러난 자리로 견준다.
+func merge(events []EvidenceEvent, e EvidenceEvent) []EvidenceEvent {
+	same := func(o EvidenceEvent) bool {
+		return o.Bucket != ledger.BucketDisputed && o.Item == e.Item && o.Action == e.Action && (e.Action != "" || o.UUID == e.UUID)
+	}
+	i := -1
+	if e.Bucket != ledger.BucketDisputed && e.Item != "" {
+		i = slices.IndexFunc(events, same)
+	}
+	if i < 0 {
+		return append(events, e)
+	}
+	o := events[i]
+	both := o.AlsoViolation || o.Kind != e.Kind
+	if o.Kind != ledger.KindUserCorrection && e.Kind == ledger.KindUserCorrection {
+		e, o = o, e
+	}
+	o.AlsoViolation = both
+	o.Also = append(append(o.Also, e.Description), e.Also...)
+	events[i] = o
+	return events
+}
+
+// confirm 은 사건 하나를 다시 물어 갈래를 정한다. at 은 드러난 자리, act 는 잘못한 행동의 자리(모르면 -1)다.
+func (j *Judge) confirm(ctx context.Context, s *Session, sj *ledger.SessionJudge, fe firstEvent, at, act int, saw map[string]bool, e *EvidenceEvent) (string, error) {
+	entries, c := s.Rec.Entries, j.cfg.SessionJudge
+	when := entries[at]
+	var action *claudecode.Entry
+	if act >= 0 {
+		when, action = entries[act], &entries[act]
+	}
+	cwd := when.Cwd
+	if cwd == "" {
+		cwd = s.Rec.Cwd
+	}
+	// 범위는 그때 훅이 썼을 것과 같아야 한다. 좁으면 있는 항목을 못 찾아 "미등록"이 된다.
+	res, err := lookup.Find(j.ix, j.cfg, lookup.Query{Text: fe.Description, Scopes: claudecode.Scopes(j.cfg, cwd),
+		Limit: c.Candidates, Budget: math.MaxInt32, Today: when.Time.Local().Format(time.DateOnly)})
 	if err != nil {
 		return "search", err
 	}
@@ -239,11 +286,14 @@ func (j *Judge) confirm(ctx context.Context, s *Session, sj *ledger.SessionJudge
 			cands = append(cands, it)
 		}
 	}
-	add(fe.Item)
 	for _, h := range res.Items {
 		add(h.ID)
 	}
-	out, why, err := j.ask(ctx, sj, confirmInput(j.cfg.SessionJudge.ConfirmInstruction, s.Rec.Entries, at, fe, cands))
+	for id := range s.delivered { // 검색이 놓쳤어도 이 세션이 받은 항목은 모두 후보다. 1차가 고른 항목도 여기 든다
+		add(id)
+	}
+	slices.SortFunc(cands, func(a, b *item.Item) int { return strings.Compare(a.ID, b.ID) })
+	out, why, err := j.ask(ctx, sj, confirmInput(c.ConfirmInstruction, entries, at, act, fe, cands))
 	if err != nil {
 		return why, err
 	}
@@ -260,7 +310,7 @@ func (j *Judge) confirm(ctx context.Context, s *Session, sj *ledger.SessionJudge
 		return "", nil
 	}
 	e.Item = a.Item
-	e.Bucket = bucket(a.Item, entry.Time, cutoff(s.Rec.Entries, at, fe.Kind), s.delivered, j.reg)
+	e.Bucket, e.Why, e.ItemChanged = classify(j.items[a.Item], action, len(cands), s.delivered, j.reg)
 	return "", nil
 }
 

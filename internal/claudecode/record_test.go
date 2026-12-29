@@ -1,6 +1,7 @@
 package claudecode
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -45,5 +46,32 @@ func TestReadRecord(t *testing.T) {
 	}
 	if !IsMainTranscript("/x/abc.jsonl", "abc") || IsMainTranscript("/x/abc/transcript.jsonl", "abc") {
 		t.Error("본체 기록을 가리지 못함")
+	}
+}
+
+// 도구 호출을 거절하며 친 글은 줄이지 않고 사용자의 글로 넣는다.
+func TestReadRecordRejection(t *testing.T) {
+	said := strings.Repeat("고쳐 줘 ", 200) + "끝"
+	head := "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). To tell you how to proceed, the user said:\n"
+	note := "\n\nNote: The user's next message may contain a correction or preference. Pay close attention."
+	for name, extra := range map[string]map[string]any{"칸이 있음": {"userFeedback": said}, "칸이 없음": {}} {
+		row := map[string]any{"type": "user", "uuid": "3", "timestamp": "2026-12-01T10:00:02.000Z", "message": map[string]any{"content": []any{
+			map[string]any{"type": "tool_result", "tool_use_id": "t1", "is_error": true, "content": head + said + note}}}}
+		for k, v := range extra {
+			row[k] = v
+		}
+		b, _ := json.Marshal(row)
+		p := filepath.Join(t.TempDir(), "s1.jsonl")
+		if err := os.WriteFile(p, []byte(`{"type":"assistant","uuid":"2","timestamp":"2026-12-01T10:00:01.000Z","message":{"id":"m","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"x"}}]}}`+"\n"+string(b)+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		rec, err := ReadRecord(p, nil)
+		if err != nil || len(rec.Entries) != 2 || rec.Entries[1].Kind != EntryUser || rec.Entries[1].Text != said || rec.Messages != 2 {
+			t.Errorf("%s: %v %d토막", name, err, len(rec.Entries))
+			continue
+		}
+		if strings.Contains(rec.Entries[0].Text, "고쳐 줘") || !strings.Contains(rec.Entries[0].Text, "거절함") {
+			t.Errorf("%s: 도구 호출 = %q", name, rec.Entries[0].Text)
+		}
 	}
 }

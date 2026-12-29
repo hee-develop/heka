@@ -9,7 +9,16 @@ const (
 	BucketNotDelivered = "not_delivered" // 있는데 전달 안 됨
 	BucketUnregistered = "unregistered"  // 미등록
 	BucketDisputed     = "disputed"      // 두 번 물은 답이 갈렸거나 기록에서 확인할 수 없음
-	BucketTimeUnknown  = "time_unknown"  // 사건이나 등록의 시각을 모름
+	BucketTimeUnknown  = "time_unknown"  // 기준 모름: 잘못한 행동이 어느 것인지, 또는 항목이 언제 등록됐는지 모름
+)
+
+// 갈래의 까닭이다. 같은 갈래 안에서 따로 세야 하는 것만 적는다.
+const (
+	WhyNoAction        = "no_action"        // 기준 모름: 판정이 잘못한 행동을 가리키지 못함
+	WhyNoRegistration  = "no_registration"  // 기준 모름: 항목의 등록 시각을 알 수 없음
+	WhyNoCandidate     = "no_candidate"     // 미등록: 견줄 후보가 하나도 없었음
+	WhyNoneMatched     = "none_matched"     // 미등록: 후보가 있었으나 모두 아니라고 함
+	WhyRegisteredLater = "registered_later" // 미등록: 다루는 항목이 그 행동 뒤에 등록됨
 )
 
 // 사건의 종류다.
@@ -28,12 +37,17 @@ const (
 )
 
 // JudgedEvent 는 판정한 사건 하나다. 인용과 설명은 원장에 남기지 않는다.
+// 사건은 "잘못한 행동과 그것을 다루는 항목"으로 가린다. 둘이 같으면 위반과 교정으로 함께 잡혀도 한 건이다.
 type JudgedEvent struct {
-	UUID   string `json:"uuid,omitempty"` // 세션 기록의 메시지 uuid
-	TS     string `json:"ts,omitempty"`   // 그 메시지의 시각
-	Kind   string `json:"kind,omitempty"`
-	Bucket string `json:"bucket"`
-	Item   string `json:"item,omitempty"` // 사건을 다루는 항목. 없으면 비고, 답이 갈린 사건에는 적지 않는다
+	UUID          string `json:"uuid,omitempty"`   // 사건이 드러난 자리의 메시지 uuid. 교정이면 사용자의 메시지다
+	Action        string `json:"action,omitempty"` // 잘못한 응답이나 도구 호출의 uuid
+	TS            string `json:"ts,omitempty"`     // 잘못한 행동의 시각. 그것을 모르면 드러난 자리의 시각
+	Kind          string `json:"kind,omitempty"`
+	Bucket        string `json:"bucket"`
+	Why           string `json:"why,omitempty"`
+	Item          string `json:"item,omitempty"`           // 사건을 다루는 항목. 없으면 비고, 답이 갈린 사건에는 적지 않는다
+	AlsoViolation bool   `json:"also_violation,omitempty"` // 교정인데 위반으로도 잡힘
+	ItemChanged   bool   `json:"item_changed,omitempty"`   // 전달한 뒤에 항목 파일이 바뀜. 전달한 글이 지금 글과 다를 수 있다
 }
 
 // JudgedItem 은 전달된 필수 항목 하나의 판정이다.
@@ -50,9 +64,10 @@ type SessionJudge struct {
 	Version int           `json:"version"`
 	Start   string        `json:"start"` // 세션 기록의 첫 토막과 마지막 토막의 시각
 	End     string        `json:"end"`
+	Chars   int           `json:"chars"` // 세션 기록의 글자 수
 	Calls   int           `json:"calls"`
 	MS      int64         `json:"ms"`
-	Failed  string        `json:"failed,omitempty"` // timeout|command|answer|search|write. 비면 성공
+	Failed  string        `json:"failed,omitempty"` // timeout|command|answer|search|write|read. 비면 성공. read 는 세션 기록을 읽지 못해 묻지도 못한 것이다
 	Events  []JudgedEvent `json:"events"`
 	Items   []JudgedItem  `json:"items"`
 }

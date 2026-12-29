@@ -7,8 +7,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hee-develop/heka/internal/audit"
 	"github.com/hee-develop/heka/internal/ledger"
@@ -47,6 +49,9 @@ echo '{"events":[],"items":[]}'
 
 func newAuditHome(t *testing.T, extra string) auditHome {
 	home := newHome(t)
+	local := time.Local
+	t.Cleanup(func() { time.Local = local })
+	time.Local = time.UTC
 	h := auditHome{t, home, t.TempDir()}
 	h.write(filepath.Join(h.fake, "judge"), fakeJudge)
 	for _, d := range []string{"first", "confirm", "inputs"} {
@@ -185,17 +190,17 @@ func bucketHome(t *testing.T) auditHome {
 		line("a7", "2026-12-01T10:10:00.000Z", "assistant", text("고쳤습니다")),      // m7
 	)
 	h.write(filepath.Join(h.fake, "first", "s1"), `설명을 붙인 답 {"events":[
-{"kind":"rule_violation","ref":"m2","quote":"`+secretQuote+`","description":"가전달","item":"commit-rule"},
-{"kind":"rule_violation","ref":"m4","quote":"어김","description":"나조회","item":"found-rule"},
-{"kind":"user_correction","ref":"m6","quote":"그게 아니라","description":"다등록만","item":"known-rule"},
-{"kind":"rule_violation","ref":"m5","quote":"x","description":"라나중","item":""},
-{"kind":"rule_violation","ref":"m7","quote":"x","description":"마없음","item":""},
-{"kind":"rule_violation","ref":"m7","quote":"x","description":"바갈림","item":"commit-rule"},
-{"kind":"rule_violation","ref":"m4","quote":"x","description":"사시각","item":""},
-{"kind":"user_correction","ref":"m1","quote":"x","description":"아가짜","item":""},
-{"kind":"rule_violation","ref":"m99","quote":"x","description":"자자리없음","item":""},
-{"kind":"rule_violation","ref":"m3","quote":"x","description":"차서브","item":""},
-{"kind":"rule_violation","ref":"m2","quote":"또","description":"가전달","item":"commit-rule"}],
+{"kind":"rule_violation","ref":"m2","action":"m2","quote":"`+secretQuote+`","description":"가전달","item":"commit-rule"},
+{"kind":"rule_violation","ref":"m4","action":"m4","quote":"어김","description":"나조회","item":"found-rule"},
+{"kind":"user_correction","ref":"m6","action":"m5","quote":"그게 아니라","description":"다등록만","item":"known-rule"},
+{"kind":"rule_violation","ref":"m5","action":"m5","quote":"x","description":"라나중","item":""},
+{"kind":"rule_violation","ref":"m7","action":"m7","quote":"x","description":"마없음","item":""},
+{"kind":"rule_violation","ref":"m7","action":"m7","quote":"x","description":"바갈림","item":"commit-rule"},
+{"kind":"rule_violation","ref":"m4","action":"m4","quote":"x","description":"사시각","item":""},
+{"kind":"user_correction","ref":"m1","action":"","quote":"x","description":"아가짜","item":""},
+{"kind":"rule_violation","ref":"m99","action":"m99","quote":"x","description":"자자리없음","item":""},
+{"kind":"rule_violation","ref":"m3","action":"m3","quote":"x","description":"차서브","item":""},
+{"kind":"rule_violation","ref":"m2","action":"m2","quote":"또","description":"가전달","item":"commit-rule"}],
 "items":[{"id":"commit-rule","verdict":"violated"},{"id":"kept-rule","verdict":"kept"}]}`)
 	// 후보는 설명의 낱말로 찾으므로, 항목이 후보에 들도록 설명에 id 를 적는다.
 	first := filepath.Join(h.fake, "first", "s1")
@@ -217,7 +222,7 @@ func TestJudgeSessionsBuckets(t *testing.T) {
 		t.Fatalf("%d %s %s", code, out, errb)
 	}
 	js := h.judged()
-	if len(js) != 1 || js[0].Session != "s1" || js[0].Version != 1 || js[0].Failed != "" || js[0].Calls != 10 {
+	if len(js) != 1 || js[0].Session != "s1" || js[0].Version != 1 || js[0].Failed != "" || js[0].Calls != 11 {
 		t.Fatalf("판정 줄 = %+v", js)
 	}
 	got := map[string]string{}
@@ -325,6 +330,9 @@ func TestJudgeSessionsDryRun(t *testing.T) {
 	}
 }
 
+// partRe 는 나눈 토막의 머리와 조각을 둘러싼 글이다.
+var partRe = regexp.MustCompile(`(?m)^(\[m\d+\] .*|\d*\]|위 기록에 답하지 .*)$`)
+
 func TestJudgeSessionsSplitsLongSession(t *testing.T) {
 	h := newAuditHome(t, "  chunk_chars: 200\n")
 	long := strings.Repeat("가나다라마바사아자차", 50)
@@ -343,8 +351,46 @@ func TestJudgeSessionsSplitsLongSession(t *testing.T) {
 		_, rec, _ := strings.Cut(string(b), "\n[기록 "+itoa(i)+"/")
 		all += rec
 	}
-	if strings.Count(all, "가나다라마바사아자차") < 47 || !strings.Contains(all, "끝표시") || strings.Count(all, "마지막말") != 1 {
-		t.Error("나눈 조각에서 빠진 글이 있다")
+	if n := strings.Count(strings.ReplaceAll(partRe.ReplaceAllString(all, ""), "\n", ""), "가나다라마바사아자차"); n != 50 || !strings.Contains(all, "끝표시") || strings.Count(all, "마지막말") != 1 {
+		t.Errorf("나눈 조각에서 빠진 글이 있다: %d", n)
+	}
+}
+
+// 조각 하나라도 실패하면 앞 조각의 사건도 남기지 않는다. 얼마나 긴 세션이 빠졌는지는 보인다.
+func TestJudgeSessionsSecondChunkFails(t *testing.T) {
+	h := newAuditHome(t, "  chunk_chars: 25\n")
+	h.simple("s1", "2026-12-01")
+	h.first("s1", answer(eventJSON("user_correction", "m1", "", "가하나", "")))
+	h.confirm("가하나", "")
+	h.write(filepath.Join(h.fake, "judge"), strings.Replace(fakeJudge, `case "$in"`, `case "$in" in *"[기록 2/2]"*) exit 3;; esac
+case "$in"`, 1))
+	code, out, _ := runCmd("judge-sessions")
+	js := h.judged()
+	if code == 0 || len(js) != 1 || js[0].Failed != "command" || len(js[0].Events) != 0 || js[0].Calls != 3 {
+		t.Fatalf("%d %+v", code, js[0])
+	}
+	r := h.incidents()
+	if len(r.Failures) != 1 || r.Failures[0].Chars == 0 || r.Failures[0].Calls != 3 || !strings.Contains(out, "## 실패한 세션") {
+		t.Errorf("실패의 크기 = %+v", r.Failures)
+	}
+}
+
+func TestJudgeSessionsDoNotOverlap(t *testing.T) {
+	h := newAuditHome(t, "")
+	h.simple("s1", "2026-12-01")
+	release, err := audit.Lock(h.home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errb := runCmd("judge-sessions"); code != 1 || !strings.Contains(errb, "이미 실행 중") || h.calls() != 0 {
+		t.Errorf("겹친 실행 = %d %q, 호출 %d", code, errb, h.calls())
+	}
+	if code, _, _ := runCmd("judge-sessions", "--dry-run"); code != 0 {
+		t.Error("--dry-run 은 잠금과 무관해야 한다")
+	}
+	release()
+	if code, _, errb := runCmd("judge-sessions"); code != 0 || h.calls() != 1 {
+		t.Errorf("풀린 뒤 = %d %q", code, errb)
 	}
 }
 
@@ -407,7 +453,7 @@ func TestIncidentsLatestVersionOnly(t *testing.T) {
 	h := newAuditHome(t, "")
 	h.simple("s1", "2026-12-01")
 	h.simple("s2", "2026-12-04")
-	ans := `{"events":[{"kind":"user_correction","ref":"m1","quote":"","description":"가전달","item":""}],"items":[]}`
+	ans := `{"events":[{"kind":"rule_violation","ref":"m2","action":"m2","quote":"","description":"가전달","item":""}],"items":[]}`
 	h.write(filepath.Join(h.fake, "first", "s1"), ans)
 	h.write(filepath.Join(h.fake, "first", "s2"), ans)
 	h.write(filepath.Join(h.fake, "confirm", "가전달"), `{"real":true,"item":""}`)
@@ -454,7 +500,7 @@ func TestJudgeSessionsTargets(t *testing.T) {
 	shadow := strings.Replace(hookRow("2026-12-01T10:00:00.000Z", "shade", ""), "{", `{"shadow":true,`, 1)
 	h.rows(hookRow("2026-12-01T10:00:00.000Z", "other", ""), hookRow("2026-12-01T10:00:00.000Z", "gone", ""), hookRow("2026-12-01T10:00:00.000Z", "quiet", ""), shadow)
 	r := h.incidents()
-	if want := (audit.Excluded{OtherTools: 1, NoTranscript: 1, Shadow: 1, Empty: 1}); r.Excluded != want || r.Total.Targets != 1 {
+	if want := (audit.Excluded{OtherTools: 1, NoPath: 1, Shadow: 1, Empty: 1}); r.Excluded != want || r.Total.Targets != 1 {
 		t.Errorf("제외 = %+v 대상 %d", r.Excluded, r.Total.Targets)
 	}
 	if code, _, errb := runCmd("judge-sessions"); code != 0 {

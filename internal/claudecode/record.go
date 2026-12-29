@@ -27,24 +27,30 @@ const (
 )
 
 // Entry 는 세션 기록에서 추린 한 토막이다.
+// Began 은 그 토막이 든 모델 메시지의 첫 줄이 적힌 시각이다. 한 메시지에서 도구를 여럿 부르면 앞 호출의 훅이 뒤 호출보다
+// 먼저 돌 수 있지만, 모델은 메시지를 다 쓴 다음에야 그 글을 본다. 그래서 "알고 했는가"는 Time 이 아니라 Began 으로 본다.
 type Entry struct {
-	UUID string
-	Time time.Time
-	Kind string
-	Text string
+	UUID  string
+	Time  time.Time
+	Began time.Time
+	Kind  string
+	Text  string
+	Cwd   string // 그때의 작업 폴더
 }
 
-// Found 는 에이전트가 직접 찾아(heka_find, heka find) 받은 항목이다.
+// Found 는 에이전트가 직접 찾아(heka_find, heka find) 받은 항목이다. Text 는 결과에 적힌 주입문의 첫 줄이다.
 type Found struct {
 	ID   string
+	Text string
 	Time time.Time
 }
 
 // Record 는 세션 판정이 읽는, 추린 세션 기록이다.
 type Record struct {
-	Cwd     string
-	Entries []Entry
-	Found   []Found
+	Cwd      string
+	Messages int // 알아본 사용자·에이전트 줄의 수. 0 이면 빈 기록이거나 형식을 모르는 기록이다
+	Entries  []Entry
+	Found    []Found
 }
 
 // IsMainTranscript 는 경로가 그 세션의 Claude Code 본체 기록인가. 본체 기록의 파일 이름은 세션 id 다.
@@ -54,12 +60,14 @@ func IsMainTranscript(path, session string) bool {
 }
 
 type recordLine struct {
-	Type        string    `json:"type"`
-	UUID        string    `json:"uuid"`
-	Timestamp   time.Time `json:"timestamp"`
-	Cwd         string    `json:"cwd"`
-	IsSidechain bool      `json:"isSidechain"`
+	Type        string          `json:"type"`
+	UUID        string          `json:"uuid"`
+	Timestamp   time.Time       `json:"timestamp"`
+	Cwd         string          `json:"cwd"`
+	IsSidechain bool            `json:"isSidechain"`
+	Feedback    json.RawMessage `json:"userFeedback"` // 도구 호출을 거절하며 사용자가 친 글
 	Message     struct {
+		ID      string          `json:"id"`
 		Content json.RawMessage `json:"content"`
 	} `json:"message"`
 }
@@ -76,13 +84,13 @@ type recordPart struct {
 }
 
 var (
-	foundRe    = regexp.MustCompile(`(?m)^\[([a-z0-9][a-z0-9-]*)\] `) // 조회 결과의 항목 머리. 본문은 들여쓰므로 맞지 않는다
+	foundRe    = regexp.MustCompile(`(?m)^\[([a-z0-9][a-z0-9-]*)\] (.*)$`) // 조회 결과의 항목 머리. 본문은 들여쓰므로 맞지 않는다
 	hekaFindRe = regexp.MustCompile(`\bheka\s+find\b`)
 )
 
 // ReadRecord 는 세션 기록 파일에서 사용자가 친 글, 에이전트의 응답, 도구 호출의 요약, 조회로 받은 항목을 모은다.
 // 사용자의 글은 UserTexts 와 같은 규칙으로 가린다. 사용자의 글과 응답은 줄이지 않고, 도구의 입력은 앞부분만 남기며,
-// 도구 결과는 실패했을 때만 앞부분을 붙인다. 생각(thinking)과 서브에이전트의 줄은 뺀다.
+// 도구 결과는 실패했을 때만 앞부분을 붙인다. 도구 호출을 거절하며 사용자가 친 글은 실패한 결과가 아니라 사용자의 글로 온전히 넣는다. 생각(thinking)과 서브에이전트의 줄은 뺀다.
 // 깨진 줄은 건너뛰고, 파일을 못 열면 오류다.
 func ReadRecord(path string, toolPrefixes []string) (*Record, error) {
 	f, err := os.Open(path)
@@ -96,6 +104,7 @@ func ReadRecord(path string, toolPrefixes []string) (*Record, error) {
 	}
 	rec := &Record{}
 	asks, seen, calls := map[string]bool{}, map[string]bool{}, map[string]call{}
+	began := map[string]time.Time{} // message.id → 그 메시지의 첫 줄의 시각
 	add := func(l recordLine, kind, text string) {
 		if strings.TrimSpace(text) == "" {
 			return
@@ -104,7 +113,11 @@ func ReadRecord(path string, toolPrefixes []string) (*Record, error) {
 		if n := len(rec.Entries); kind == EntryUser && n > 0 && rec.Entries[n-1].Kind == EntryUser && rec.Entries[n-1].Text == text {
 			return
 		}
-		rec.Entries = append(rec.Entries, Entry{UUID: l.UUID, Time: l.Timestamp, Kind: kind, Text: text})
+		e := Entry{UUID: l.UUID, Time: l.Timestamp, Began: l.Timestamp, Kind: kind, Text: text, Cwd: l.Cwd}
+		if t, ok := began[l.Message.ID]; ok && kind != EntryUser {
+			e.Began = t
+		}
+		rec.Entries = append(rec.Entries, e)
 	}
 	r := bufio.NewReaderSize(f, 1<<20)
 	for {
@@ -113,6 +126,12 @@ func ReadRecord(path string, toolPrefixes []string) (*Record, error) {
 		if (mayHoldUserText(line) || bytes.Contains(line, []byte(`"assistant"`))) && json.Unmarshal(line, &l) == nil &&
 			!l.IsSidechain && l.UUID != "" && !seen[l.UUID] && (l.Type == "user" || l.Type == "assistant" || l.Type == "attachment") {
 			seen[l.UUID] = true
+			if l.Type != "attachment" {
+				rec.Messages++
+			}
+			if _, ok := began[l.Message.ID]; !ok && l.Type == "assistant" && l.Message.ID != "" {
+				began[l.Message.ID] = l.Timestamp
+			}
 			if rec.Cwd == "" {
 				rec.Cwd = l.Cwd
 			}
@@ -138,13 +157,18 @@ func ReadRecord(path string, toolPrefixes []string) (*Record, error) {
 						continue
 					}
 					out := strings.Join(contentTexts(p.Content), "\n")
+					if said, ok := rejection(l.Feedback, out, p.IsError); ok {
+						rec.Entries[c.entry].Text += "\n(실행하기 전에 사용자가 거절함)"
+						add(l, EntryUser, strings.Join(userFragments(said, toolPrefixes), "\n"))
+						continue
+					}
 					if p.IsError {
 						rec.Entries[c.entry].Text += "\n(실패) " + headRunes(out, toolErrorRunes)
 						continue
 					}
 					if c.find {
 						for _, m := range foundRe.FindAllStringSubmatch(out, -1) {
-							rec.Found = append(rec.Found, Found{ID: m[1], Time: l.Timestamp})
+							rec.Found = append(rec.Found, Found{ID: m[1], Text: strings.TrimSpace(m[2]), Time: l.Timestamp})
 						}
 					}
 				}
@@ -157,6 +181,28 @@ func ReadRecord(path string, toolPrefixes []string) (*Record, error) {
 			return nil, rerr
 		}
 	}
+}
+
+// 도구 호출을 거절한 결과에서 사용자의 글을 둘러싼 안내다.
+const (
+	rejectHead = "To tell you how to proceed, the user said:\n"
+	rejectTail = "\n\nNote: The user's next message may contain a correction"
+)
+
+// rejection 은 도구 호출을 거절하며 사용자가 친 글이다. 줄의 userFeedback 칸을 먼저 보고, 그 칸이 없으면 결과의 안내 글에서 꺼낸다.
+func rejection(feedback json.RawMessage, out string, failed bool) (string, bool) {
+	if !failed {
+		return "", false
+	}
+	var said string
+	if json.Unmarshal(feedback, &said) == nil && strings.TrimSpace(said) != "" {
+		return said, true
+	}
+	if _, said, ok := strings.Cut(out, rejectHead); ok && strings.HasPrefix(out, "The user doesn't want") {
+		said, _, _ = strings.Cut(said, rejectTail)
+		return said, strings.TrimSpace(said) != ""
+	}
+	return "", false
 }
 
 // isFind 는 heka 의 조회를 부른 도구 호출인가. MCP 도구와 셸의 `heka find` 를 본다.
