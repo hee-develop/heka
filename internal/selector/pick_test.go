@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/hee-develop/heka/internal/config"
+	"github.com/hee-develop/heka/internal/judge"
 )
 
 // 모델 후보(기록 전용) 갈래의 시험 자료. 이름이 곧 id 다.
@@ -283,5 +284,26 @@ func TestPickKeepsFinishedRecordAfterDeadline(t *testing.T) {
 	wantIDs(t, r, "p-alpha")
 	if a := pickOf(r, "p-alpha"); a == nil || !a.Reused || !a.Inject {
 		t.Errorf("Pick = %+v", r.Pick)
+	}
+}
+
+// 기록 갈래의 고루틴에서 난 패닉은 프로세스를 끝내지 않고 오류 기록이 된다.
+func TestPickPanicBecomesError(t *testing.T) {
+	ctx := context.Background()
+	// 색인이 없어 목록을 만들다 패닉이 난다.
+	if pr := <-(&sel{}).startPick(ctx); pr == nil || pr.out.Err == nil {
+		t.Errorf("목록 만들기: %+v", pr)
+	}
+	// 설정이 없어 기록을 만들다 패닉이 난다.
+	ch := make(chan *pickRun, 1)
+	ch <- &pickRun{}
+	if p := (&sel{}).recordPick(ctx, ch, nil); p == nil || !p.Error || p.Timeout || p.Items == nil {
+		t.Errorf("기록 만들기: %+v", p)
+	}
+	// 고른 항목의 본문이 없어 한 건씩 판정하다 패닉이 난다.
+	ch <- &pickRun{out: judge.PickOutcome{Inject: []string{"x"}}}
+	p := (&sel{cfg: &config.Config{}}).recordPick(ctx, ch, nil)
+	if p == nil || len(p.Items) != 1 || !p.Items[0].Error || p.Items[0].Inject {
+		t.Errorf("한 건씩 판정: %+v", p)
 	}
 }

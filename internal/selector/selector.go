@@ -313,7 +313,7 @@ func (s *sel) topic() error {
 		return err
 	}
 	done := make(chan *Pick, 1)
-	go func() { done <- s.finishPick(ctx, <-pick, judged) }()
+	go func() { done <- s.recordPick(ctx, pick, judged) }()
 	select {
 	case s.pick = <-done:
 		return nil
@@ -459,7 +459,22 @@ func (s *sel) startPick(ctx context.Context) <-chan *pickRun {
 	return ch
 }
 
-func (s *sel) runPick(ctx context.Context) *pickRun {
+// recordPick 은 고르기의 결과를 받아 기록으로 만든다. 기록 갈래는 호출자의 recover 밖 고루틴에서 돌므로 패닉을 여기서 오류 기록으로 바꾼다.
+func (s *sel) recordPick(ctx context.Context, pick <-chan *pickRun, judged map[string]judge.Outcome) (p *Pick) {
+	defer func() {
+		if recover() != nil {
+			p = &Pick{Error: true, Items: []Picked{}}
+		}
+	}()
+	return s.finishPick(ctx, <-pick, judged)
+}
+
+func (s *sel) runPick(ctx context.Context) (res *pickRun) {
+	defer func() {
+		if e := recover(); e != nil {
+			res = &pickRun{out: judge.PickOutcome{Err: fmt.Errorf("후보 고르기 패닉: %v", e)}}
+		}
+	}()
 	match := func(r *index.Record) string { return s.matchWhen(r, true, "prompt", s.m.Kind) }
 	ids, err := s.ix.IDs()
 	pr := &pickRun{recs: map[string]*index.Record{}}
@@ -529,6 +544,11 @@ func (s *sel) finishPick(ctx context.Context, pr *pickRun, script map[string]jud
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			defer func() {
+				if recover() != nil {
+					it.Inject, it.Error = false, true
+				}
+			}()
 			o := judge.AskRecord(ctx, s.cfg.Judge, s.m.Text, judge.Item{ID: r.ID, Text: r.Text, About: r.About})
 			it.Inject, it.Error = o.Inject, o.Err != nil
 			for _, c := range o.Calls {
