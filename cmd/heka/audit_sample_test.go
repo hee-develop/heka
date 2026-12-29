@@ -174,3 +174,60 @@ func TestEventsOutsideTheRangeAreShown(t *testing.T) {
 		t.Error(out)
 	}
 }
+
+func TestJudgeChosenSessions(t *testing.T) {
+	h := newAuditHome(t, "")
+	for i := 1; i <= 4; i++ {
+		h.simple("s"+itoa(i), "2026-12-0"+itoa(i))
+	}
+	// 상한과 날짜 범위보다 우선한다.
+	code, out, errb := runCmd("judge-sessions", "--session", "s3", "--session", "s1", "--limit", "1", "--since", "2026-12-04")
+	var got []string
+	for _, j := range h.judged() {
+		got = append(got, j.Session)
+	}
+	expect(t, "판정한 세션", fmt.Sprint(code, got), "0 [s1 s3]")
+	if !strings.Contains(out, "대상 2, 판정 2") || !strings.Contains(errb, "--limit") {
+		t.Errorf("%s\n%s", out, errb)
+	}
+	if files, _ := filepath.Glob(filepath.Join(h.home, "audits", "*.md")); len(files) != 0 {
+		t.Errorf("고른 세션만의 집계가 그날의 보고서를 덮는다: %v", files)
+	}
+	n := h.calls()
+	code, _, errb = runCmd("judge-sessions", "--session", "s2", "--session", "nowhere")
+	if code != 1 || h.calls() != n || !strings.Contains(errb, "nowhere") || strings.Contains(errb, "s2") {
+		t.Errorf("모르는 세션: %d %d %s", code, h.calls()-n, errb)
+	}
+	if _, _, errb := runCmd("judge-sessions", "--session", "s1"); h.calls() != n || !strings.Contains(errb, "s1") {
+		t.Errorf("이미 판정한 세션: %s", errb)
+	}
+	if _, out, _ := runCmd("judge-sessions", "--session", "s2", "--dry-run"); !strings.Contains(out, "대상 세션 1개, 그중 판정할 것 1개") {
+		t.Error(out)
+	}
+	if code, _, _ := runCmd("judge-sessions", "--session", "s2", "--print-launchagent"); code != 2 {
+		t.Errorf("--print-launchagent 와 함께 = %d", code)
+	}
+}
+
+func TestNotifyOnlyWhenAsked(t *testing.T) {
+	h := newAuditHome(t, "review:\n  notify_command: [sh, -c, 'printf x >> \"$HEKA_HOME/notified\"']\n")
+	h.simple("s1", "2026-12-01")
+	h.write(filepath.Join(h.fake, "broken"), "")
+	for _, c := range []struct {
+		args string
+		want int
+	}{{"", 0}, {"--since 2026-12-01 --until 2026-12-01", 0}, {"--session s1", 0}, {"--notify", 1}} {
+		code, out, _ := runCmd(append([]string{"judge-sessions"}, strings.Fields(c.args)...)...)
+		b, _ := os.ReadFile(filepath.Join(h.home, "notified"))
+		if code != 1 || !strings.Contains(out, "> 경고") || len(b) != c.want {
+			t.Errorf("%q: 종료 코드 %d, 알림 %d", c.args, code, len(b))
+		}
+	}
+	if _, out, _ := runCmd("judge-sessions", "--print-launchagent"); !strings.Contains(out, "<string>--notify</string>") {
+		t.Error(out)
+	}
+	// 잠금 파일은 백업에 드는 audits/ 에 두지 않는다.
+	if _, err := os.Stat(filepath.Join(h.home, "audits", ".judge.lock")); err == nil {
+		t.Error("audits/ 에 잠금 파일이 있다")
+	}
+}

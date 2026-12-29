@@ -410,6 +410,23 @@ func (s Scanned) NoteUnreadable(home string, version int, now time.Time) (int, e
 	return n, nil
 }
 
+// Only 는 고른 세션만 남기고, 판정 대상에 없는 id 를 돌려준다. 제외한 수는 고른 세션의 것이 아니라 비운다.
+func (s *Scanned) Only(ids []string) (missing []string) {
+	var keep []*Session
+	for _, x := range s.Sessions {
+		if slices.Contains(ids, x.ID) {
+			keep = append(keep, x)
+		}
+	}
+	for _, id := range ids {
+		if !slices.ContainsFunc(keep, func(x *Session) bool { return x.ID == id }) {
+			missing = append(missing, id)
+		}
+	}
+	s.Sessions, s.Excluded = keep, Excluded{}
+	return missing
+}
+
 // Pending 은 이번에 판정할 세션을 순서대로 고른다. 처음인 것과 늘어난 것이 먼저이고 실패했던 것은 뒤다.
 // 늘 실패하는 세션이 상한을 다 차지하지 않게 하려는 것이다.
 // 옛 판으로 판정된 세션은 rejudge 일 때만 든다. held 는 그래서 빠진 수다.
