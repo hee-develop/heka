@@ -337,15 +337,21 @@ func (h *handler) sessionStart(ctx context.Context) (*specific, error) {
 		return nil, err
 	}
 	h.record(res)
-	injs, err := h.claim(ctx, res.Injections, func(s *session.State) {
-		if h.in.TranscriptPath != "" {
-			s.Transcript = h.in.TranscriptPath
-		}
-	})
+	injs, err := h.claim(ctx, res.Injections, h.locate)
 	if err != nil {
 		return nil, err
 	}
 	return contextOut("SessionStart", injs), nil
+}
+
+// locate 는 세션이 어디서 열렸고 기록이 어디 있는지 적는다. 작업 폴더는 처음 것만 남긴다.
+func (h *handler) locate(s *session.State) {
+	if h.in.TranscriptPath != "" {
+		s.Transcript = h.in.TranscriptPath
+	}
+	if s.Cwd == "" {
+		s.Cwd = h.in.Cwd
+	}
 }
 
 func (h *handler) prompt(ctx context.Context) (*specific, error) {
@@ -359,9 +365,7 @@ func (h *handler) prompt(ctx context.Context) (*specific, error) {
 	}
 	err := session.Update(h.home, h.in.SessionID, func(s *session.State) {
 		s.EndTurn()
-		if h.in.TranscriptPath != "" {
-			s.Transcript = h.in.TranscriptPath
-		}
+		h.locate(s)
 	})
 	if err != nil {
 		return nil, err

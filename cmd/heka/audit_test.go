@@ -494,11 +494,11 @@ func TestIncidentsLatestVersionOnly(t *testing.T) {
 func TestJudgeSessionsTargets(t *testing.T) {
 	h := newAuditHome(t, "")
 	h.simple("s1", "2026-12-01")
-	// 다른 도구의 기록, 기록이 없는 세션, 그림자만 있는 세션, 응답이 없는 세션
+	// 다른 도구의 기록, 말한 적 없고 경로도 모르는 세션, 그림자만 있는 세션, 응답이 없는 세션
 	h.write(filepath.Join(h.home, "sessions", "other.json"), `{"transcript":"/x/transcript.jsonl"}`)
 	h.session("quiet", line("q1", "2026-12-01T10:00:00.000Z", "user", "말만 함"))
 	shadow := strings.Replace(hookRow("2026-12-01T10:00:00.000Z", "shade", ""), "{", `{"shadow":true,`, 1)
-	h.rows(hookRow("2026-12-01T10:00:00.000Z", "other", ""), hookRow("2026-12-01T10:00:00.000Z", "gone", ""), hookRow("2026-12-01T10:00:00.000Z", "quiet", ""), shadow)
+	h.rows(hookRow("2026-12-01T10:00:00.000Z", "other", ""), strings.Replace(hookRow("2026-12-01T10:00:00.000Z", "gone", ""), "UserPromptSubmit", "PreToolUse", 1), hookRow("2026-12-01T10:00:00.000Z", "quiet", ""), shadow)
 	r := h.incidents()
 	if want := (audit.Excluded{OtherTools: 1, NoPath: 1, Shadow: 1, Empty: 1}); r.Excluded != want || r.Total.Targets != 1 {
 		t.Errorf("제외 = %+v 대상 %d", r.Excluded, r.Total.Targets)

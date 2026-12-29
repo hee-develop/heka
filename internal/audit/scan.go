@@ -84,6 +84,7 @@ type Session struct {
 	Rec        *claudecode.Record   // 읽지 못한 세션은 nil
 	Failure    *ledger.SessionJudge // 마지막 시도가 실패했고 아직 판정을 기다리면 그 기록
 	Noted      bool                 // 읽기 실패를 이미 원장에 남겼음
+	Prompts    int                  // 원장에 남은 본체 프롬프트의 수
 	days       map[string]bool      // 활동한 날
 	delivered  map[string][]delivery
 }
@@ -96,6 +97,7 @@ type Excluded struct {
 	NoTalk     int `json:"no_talk"`     // 열기만 하고 말을 주고받지 않음
 	Shadow     int `json:"shadow"`      // 그림자 방식의 줄만 있음(전달한 것이 없다)
 	JudgeRuns  int `json:"judge_runs"`  // 판정 명령이 띄운 세션
+	Automated  int `json:"automated"`   // 기록을 저장하지 않은 자동 실행. 사람이 친 말이 없다
 	Empty      int `json:"empty"`       // 에이전트의 응답이 없음
 	Active     int `json:"active"`      // 아직 끝난 것으로 보지 않음
 }
@@ -153,7 +155,9 @@ func Scan(home string, cfg *config.Config, rows []ledger.Row, rg Range, now time
 		first, last time.Time
 		live        bool // 그림자가 아닌 줄이 있음
 		spoke       bool // 본체가 말을 받았거나 일한 줄이 있음
-		acted       bool // 본체가 도구를 부른 줄이 있음
+		acted       bool // 에이전트 쪽의 줄(도구 호출, 턴 종료)이 있음
+		prompts     int  // 본체가 받은 프롬프트
+		made        int  // 그중 도구가 만들어 넣은 것
 		days        map[string]bool
 		agents      map[string]time.Time
 		delivered   map[string][]delivery
@@ -184,7 +188,13 @@ func Scan(home string, cfg *config.Config, rows []ledger.Row, rg Range, now time
 			continue
 		}
 		s.spoke = s.spoke || r.Event == "UserPromptSubmit" || r.Event == "PreToolUse" || r.Event == "Stop"
-		s.acted = s.acted || r.Event == "PreToolUse"
+		s.acted = s.acted || r.Event == "PreToolUse" || r.Event == "Stop"
+		if r.Event == "UserPromptSubmit" {
+			s.prompts++
+			if r.ToolMade {
+				s.made++
+			}
+		}
 		for _, i := range r.Injected {
 			s.delivered[i.ID] = append(s.delivered[i.ID], delivery{at: ts, hash: i.Hash})
 		}
@@ -192,10 +202,25 @@ func Scan(home string, cfg *config.Config, rows []ledger.Row, rg Range, now time
 	good, last := latest(rows)
 	out := Scanned{Range: rg}
 	settle := cfg.SessionJudge.Settle
+	histories := map[string]*claudecode.History{}
+	automated := func(id, path string, s *seen) bool {
+		if s.prompts > 0 && s.made == s.prompts {
+			return true
+		}
+		if s.prompts != 1 {
+			return false // 여러 번 주고받았으면 이력에 없어도 대화일 수 있다. 편집기에서 연 세션은 이력을 남기지 않는다
+		}
+		p := claudecode.HistoryPath(path)
+		if histories[p] == nil {
+			histories[p] = claudecode.ReadHistory(p)
+		}
+		return histories[p].Lacks(id, s.first)
+	}
 	var read []*Session // 읽은 본체 기록 모두. 범위 밖의 것도 든다
 	for _, id := range order {
 		s := all[id]
-		path := session.Load(home, id).Transcript
+		state := session.Load(home, id)
+		path := state.Transcript
 		inRange := rg.any(s.days)
 		count := func(n *int) {
 			if inRange {
@@ -210,13 +235,17 @@ func Scan(home string, cfg *config.Config, rows []ledger.Row, rg Range, now time
 			count(&out.Excluded.Shadow)
 			continue
 		}
+		if judge.IsIsolated(state.Cwd) || judge.IsIsolatedTranscript(path) {
+			count(&out.Excluded.JudgeRuns)
+			continue
+		}
 		agents := 0
 		for _, t := range s.agents {
 			if rg.has(rg.day(t)) {
 				agents++
 			}
 		}
-		ses := &Session{ID: id, Path: path, days: s.days, delivered: s.delivered, Start: s.first, End: s.last}
+		ses := &Session{ID: id, Path: path, Prompts: s.prompts, days: s.days, delivered: s.delivered, Start: s.first, End: s.last}
 		if a, ok := good[id]; ok {
 			ses.Judged, ses.JudgedAt = a.SessionJudge, a.at
 		}
@@ -254,14 +283,16 @@ func Scan(home string, cfg *config.Config, rows []ledger.Row, rg Range, now time
 				if inRange {
 					out.Sessions = append(out.Sessions, ses)
 				}
-			case path == "":
-				count(&out.Excluded.NoPath)
+			case path == "" && s.prompts == 0:
+				count(&out.Excluded.NoPath) // 말한 적이 없다. 손으로 부른 훅이 남긴 줄이 이렇다
 			case now.Sub(s.last) < settle:
 				count(&out.Excluded.Active)
 			case (missing || err == nil && rec.Messages == 0) && !s.spoke:
 				count(&out.Excluded.NoTalk)
-			case err != nil || rec.Messages == 0 || s.acted:
-				// 말을 주고받은 세션인데 파일이 없거나, 못 읽었거나, 아는 줄이 없다. 조용히 빼면 "사건 0건"으로 보인다.
+			case path != "" && missing && automated(id, path, s):
+				count(&out.Excluded.Automated)
+			case err != nil || rec.Messages == 0 || rec.Replies > 0 || s.acted:
+				// 말을 주고받은 세션인데 경로를 모르거나, 파일이 없거나, 못 읽었거나, 에이전트의 줄을 알아보지 못했다. 조용히 빼면 "사건 0건"으로 보인다.
 				ses.State, ses.Failure = StateUnreadable, nil
 				if inRange {
 					out.Sessions = append(out.Sessions, ses)
@@ -400,8 +431,8 @@ func (s Scanned) Pending(rejudge bool) (todo []*Session, held int) {
 
 // Text 는 제외한 수를 한 줄로 적는다.
 func (e Excluded) Text() string {
-	return fmt.Sprintf("서브에이전트 %d, 다른 도구 %d, 말하지 않은 세션 %d, 기록 경로 모름 %d, 그림자 %d, 판정 명령이 띄운 것 %d, 응답 없음 %d, 아직 진행 중 %d",
-		e.Subagents, e.OtherTools, e.NoTalk, e.NoPath, e.Shadow, e.JudgeRuns, e.Empty, e.Active)
+	return fmt.Sprintf("서브에이전트 %d, 다른 도구 %d, 말하지 않은 세션 %d, 기록 경로 모름 %d, 그림자 %d, 판정 명령이 띄운 것 %d, 기록을 남기지 않은 자동 실행 %d, 응답 없음 %d, 아직 진행 중 %d",
+		e.Subagents, e.OtherTools, e.NoTalk, e.NoPath, e.Shadow, e.JudgeRuns, e.Automated, e.Empty, e.Active)
 }
 
 func trimmed(s string) string { return strings.TrimSpace(s) }

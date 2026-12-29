@@ -47,9 +47,10 @@ func (v *Verdicts) add(verdict string) {
 // 세션은 활동한 기간마다 센다. 그래서 기간을 넘는 세션이 있으면 기간별 세션 수의 합은 전체보다 크다.
 type Bucket struct {
 	Label        string   `json:"label"`
-	Targets      int      `json:"targets"`    // 대상 세션
-	Judged       int      `json:"judged"`     // 그중 판정한 세션
-	Unreadable   int      `json:"unreadable"` // 그중 기록을 읽지 못한 세션
+	Targets      int      `json:"targets"`               // 대상 세션
+	Judged       int      `json:"judged"`                // 그중 판정한 세션
+	Unreadable   int      `json:"unreadable"`            // 그중 기록을 읽지 못한 세션
+	OnePrompt    int      `json:"unreadable_one_prompt"` // unreadable 가운데 프롬프트가 한 번 이하인 것. 자동 실행이 섞였을 수 있다
 	Coverage     int      `json:"coverage_percent"`
 	Failed       int      `json:"failed"` // 마지막 시도가 실패해 다시 해야 하는 세션
 	Delivered    int      `json:"delivered"`
@@ -277,6 +278,9 @@ func Aggregate(sc Scanned, o Options) Report {
 			}
 			if s.State == StateUnreadable {
 				p.b.Unreadable++
+				if s.Prompts <= 1 {
+					p.b.OnePrompt++
+				}
 			}
 			if s.Failure != nil {
 				p.b.Failed++
@@ -393,7 +397,7 @@ func (r *Report) warn(o Options) {
 		add("커버리지가 낮습니다: 대상 %d개 가운데 %d개만 판정했습니다(%d%%, 기준 %d%%).", t.Targets, t.Judged, t.Coverage, o.MinCoverage)
 	}
 	if t.Unreadable > 0 {
-		add("기록을 읽지 못한 세션이 %d개 있습니다(파일이 없거나 형식을 알아보지 못함). 거기서 난 사건은 아래에 없습니다.", t.Unreadable)
+		add("기록을 읽지 못한 세션이 %d개 있습니다(파일이나 경로가 없거나 형식을 알아보지 못함). 그중 프롬프트가 한 번 이하인 것이 %d개입니다. 거기서 난 사건은 아래에 없습니다.", t.Unreadable, t.OnePrompt)
 	}
 	if t.Failed > 0 {
 		add("마지막 판정이 실패한 세션이 %d개 있습니다. 다음 실행에서 다시 시도합니다.", t.Failed)
@@ -428,7 +432,7 @@ func (r Report) Text() string {
 	}
 	fmt.Fprintf(&b, "# 반복 실수 집계\n\n%s. 날짜는 %s 로 묶었다\n\n", rg, r.Zone)
 	t := r.Total
-	fmt.Fprintf(&b, "- 세션: 대상 %d, 판정 %d (커버리지 %d%%), 읽기 실패 %d, 마지막 시도 실패 %d, 다시 판정할 것 %d\n", t.Targets, t.Judged, t.Coverage, t.Unreadable, t.Failed, r.Stale)
+	fmt.Fprintf(&b, "- 세션: 대상 %d, 판정 %d (커버리지 %d%%), 읽기 실패 %d(그중 프롬프트 한 번 이하 %d), 마지막 시도 실패 %d, 다시 판정할 것 %d\n", t.Targets, t.Judged, t.Coverage, t.Unreadable, t.OnePrompt, t.Failed, r.Stale)
 	fmt.Fprintf(&b, "- 사건: %d (세션당 %.2f). 사용자 교정 %d(그중 위반으로도 잡힘 %d), 알려진 규칙 위반 %d\n", t.Incidents, t.PerSession, t.Corrections, t.Both, t.Violations)
 	fmt.Fprintf(&b, "- 한 행동에 교정과 위반이 따로 남은 것: %d. 한쪽에 항목이 없어 합치지 못했고, 같은 잘못이 두 건으로 세였을 수 있다\n", t.Unmerged)
 	fmt.Fprintf(&b, "- 불일치: %d (찾은 것의 %d%%). 사건 수에 넣지 않았다. 그중 1차가 놓친 전달된 항목을 2차가 고른 것 %d\n", t.Disputed, t.DisputedRate, t.FirstMissed)

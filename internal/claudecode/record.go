@@ -49,6 +49,7 @@ type Found struct {
 type Record struct {
 	Cwd      string
 	Messages int // 알아본 사용자·에이전트 줄의 수. 0 이면 빈 기록이거나 형식을 모르는 기록이다
+	Replies  int // 에이전트의 줄로 보이는 것의 수. 다른 칸을 알아보지 못한 줄도 센다
 	Entries  []Entry
 	Found    []Found
 }
@@ -123,8 +124,15 @@ func ReadRecord(path string, toolPrefixes []string) (*Record, error) {
 	for {
 		line, rerr := r.ReadBytes('\n')
 		var l recordLine
-		if (mayHoldUserText(line) || bytes.Contains(line, []byte(`"assistant"`))) && json.Unmarshal(line, &l) == nil &&
-			!l.IsSidechain && l.UUID != "" && !seen[l.UUID] && (l.Type == "user" || l.Type == "assistant" || l.Type == "attachment") {
+		var lerr error
+		maybe := mayHoldUserText(line) || bytes.Contains(line, []byte(`"assistant"`))
+		if maybe {
+			lerr = json.Unmarshal(line, &l) // 칸 하나의 꼴이 달라 실패해도 알아본 칸은 채워진다
+		}
+		if l.Type == "assistant" && !l.IsSidechain {
+			rec.Replies++
+		}
+		if maybe && lerr == nil && !l.IsSidechain && l.UUID != "" && !seen[l.UUID] && (l.Type == "user" || l.Type == "assistant" || l.Type == "attachment") {
 			seen[l.UUID] = true
 			if l.Type != "attachment" {
 				rec.Messages++
