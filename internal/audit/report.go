@@ -143,6 +143,14 @@ type Failure struct {
 	Calls   int    `json:"calls"` // 실패할 때까지 부른 수
 }
 
+// Outside 는 고른 날짜 범위에 활동이 있어 센 세션의 것이지만 날짜가 범위 밖이라 세지 않은 것이다.
+type Outside struct {
+	Incidents int `json:"incidents"`
+	Disputed  int `json:"disputed"`
+	Items     int `json:"items"`    // 필수 항목 판정. 세션이 끝난 날짜로 본다
+	Sessions  int `json:"sessions"` // 사건이 범위 밖에만 있는 세션
+}
+
 // Report 는 집계 결과다. Zone 은 날짜를 묶은 시간대다.
 type Report struct {
 	Zone     string      `json:"zone"`
@@ -159,6 +167,7 @@ type Report struct {
 	Stale    int         `json:"stale"`    // 판정 뒤에 늘어났거나 옛 판이라 다시 판정할 세션
 	Failures []Failure   `json:"failures"`
 	Median   int         `json:"judged_median_chars"` // 판정한 세션의 기록 글자 수의 중앙값
+	Outside  Outside     `json:"outside_range"`
 	Excluded Excluded    `json:"excluded"`
 }
 
@@ -258,7 +267,8 @@ func Aggregate(sc Scanned, o Options) Report {
 	all := slices.Concat(total, periods, halves)
 	owner := owners(sc.Sessions)
 	// on 은 그 시각이 드는 기간마다 센다. 시각을 모르면 세션이 끝난 시각으로 본다.
-	on := func(ts string, s *Session, count func(*Bucket)) {
+	// 고른 범위 밖이면 세지 않고 거짓을 돌려준다.
+	on := func(ts string, s *Session, count func(*Bucket)) bool {
 		d := sc.Range.day(s.End)
 		if t := parseTS(ts); !t.IsZero() {
 			d = sc.Range.day(t)
@@ -268,6 +278,7 @@ func Aggregate(sc Scanned, o Options) Report {
 				count(&p.b)
 			}
 		}
+		return sc.Range.has(d)
 	}
 	var judgedChars []int
 	items := map[string]*ItemCount{}
@@ -302,6 +313,7 @@ func Aggregate(sc Scanned, o Options) Report {
 		r.Versions[s.Judged.Version]++
 		judgedChars = append(judgedChars, s.Judged.Chars)
 		var mine []ledger.JudgedEvent
+		within, outside := 0, 0
 		for _, e := range s.Judged.Events {
 			if o := owner[e.UUID]; o != nil && o != s {
 				continue
@@ -310,7 +322,18 @@ func Aggregate(sc Scanned, o Options) Report {
 				continue
 			}
 			mine = append(mine, e)
-			on(e.TS, s, func(b *Bucket) { b.event(e) })
+			switch in, disputed := on(e.TS, s, func(b *Bucket) { b.event(e) }), e.Bucket == ledger.BucketDisputed; {
+			case !in && disputed:
+				r.Outside.Disputed++
+			case !in:
+				r.Outside.Incidents++
+				outside++
+			case !disputed:
+				within++
+			}
+		}
+		if outside > 0 && within == 0 {
+			r.Outside.Sessions++
 		}
 		for _, ts := range unmerged(mine) {
 			on(ts, s, func(b *Bucket) { b.Unmerged++ })
@@ -318,6 +341,7 @@ func Aggregate(sc Scanned, o Options) Report {
 		for _, it := range s.Judged.Items {
 			d := sc.Range.day(s.End)
 			if !sc.Range.has(d) {
+				r.Outside.Items++
 				continue
 			}
 			for _, p := range all {
@@ -400,6 +424,9 @@ func (r *Report) warn(o Options) {
 	case t.Targets > 0 && t.Coverage < o.MinCoverage:
 		add("커버리지가 낮습니다: 대상 %d개 가운데 %d개만 판정했습니다(%d%%, 기준 %d%%).", t.Targets, t.Judged, t.Coverage, o.MinCoverage)
 	}
+	if t.Judged > 0 && t.Incidents == 0 && r.Outside.Incidents > 0 {
+		add("이 기간의 사건은 0건이지만, 여기 센 세션의 사건 %d건이 기간 밖에 있습니다.", r.Outside.Incidents)
+	}
 	if t.Unreadable > 0 {
 		add("기록을 읽지 못한 세션이 %d개 있습니다(파일이나 경로가 없거나 형식을 알아보지 못함). 그중 프롬프트가 한 번 이하인 것이 %d개입니다. 거기서 난 사건은 아래에 없습니다.", t.Unreadable, t.OnePrompt)
 	}
@@ -438,6 +465,9 @@ func (r Report) Text() string {
 	t := r.Total
 	fmt.Fprintf(&b, "- 세션: 대상 %d, 판정 %d (커버리지 %d%%), 읽기 실패 %d(그중 프롬프트 한 번 이하 %d), 마지막 시도 실패 %d, 다시 판정할 것 %d\n", t.Targets, t.Judged, t.Coverage, t.Unreadable, t.OnePrompt, t.Failed, r.Stale)
 	fmt.Fprintf(&b, "- 사건: %d (세션당 %.2f). 사용자 교정 %d(그중 위반으로도 잡힘 %d), 알려진 규칙 위반 %d\n", t.Incidents, t.PerSession, t.Corrections, t.Both, t.Violations)
+	if o := r.Outside; o != (Outside{}) {
+		fmt.Fprintf(&b, "- 범위 밖: 사건 %d, 불일치 %d, 필수 항목 판정 %d. 위에 센 세션의 것이지만 날짜가 범위 밖이라 세지 않았다. 사건이 범위 밖에만 있는 세션 %d\n", o.Incidents, o.Disputed, o.Items, o.Sessions)
+	}
 	fmt.Fprintf(&b, "- 한 행동에 교정과 위반이 따로 남은 것: %d. 한쪽에 항목이 없어 합치지 못했고, 같은 잘못이 두 건으로 세였을 수 있다\n", t.Unmerged)
 	fmt.Fprintf(&b, "- 불일치: %d (찾은 것의 %d%%). 사건 수에 넣지 않았다. 그중 1차가 놓친 전달된 항목을 2차가 고른 것 %d\n", t.Disputed, t.DisputedRate, t.FirstMissed)
 	fmt.Fprintf(&b, "- 전달됐는데 위반 %d 가운데 전달 뒤 항목이 바뀐 것: %d\n", t.Delivered, t.Changed)

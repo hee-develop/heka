@@ -144,3 +144,33 @@ for f in`, 1))
 		expect(t, c.name, fmt.Sprint(e["bucket"], " ", e["why"], " ", e["item"]), c.want)
 	}
 }
+
+// 날짜 범위를 좁히면 범위 밖의 사건은 세지 않지만, 있다는 것은 보인다.
+func TestEventsOutsideTheRangeAreShown(t *testing.T) {
+	h := newAuditHome(t, "")
+	h.item("must-rule", "규칙", true)
+	h.session("s1", line("u1", "2026-12-01T10:00:00.000Z", "user", "세션이름 s1"), line("a2", "2026-12-01T10:01:00.000Z", "assistant", text("했음")),
+		line("a3", "2026-12-02T10:00:00.000Z", "assistant", text("더")), line("a4", "2026-12-03T10:00:00.000Z", "assistant", text("끝")))
+	h.rows(hookRow("2026-12-01T10:00:00.500Z", "s1", "", "must-rule"))
+	h.first("s1", answer(eventJSON("rule_violation", "m2", "m2", "가하나", ""), eventJSON("rule_violation", "m2", "m2", "나둘", ""), eventJSON("rule_violation", "m4", "m4", "다셋", "")))
+	h.confirm("가하나", "")
+	h.confirm("나둘", "")
+	h.write(filepath.Join(h.fake, "confirm", "다셋"), `{"real":false,"item":""}`)
+	runCmd("judge-sessions")
+	show := func(args ...string) string {
+		r := h.raw(args...)
+		o, _ := r["outside_range"].(map[string]any)
+		tot := r["total"].(map[string]any)
+		return fmt.Sprint(tot["judged"], tot["incidents"], tot["disputed"], " / ", o["incidents"], o["disputed"], o["items"], o["sessions"])
+	}
+	expect(t, "전체", show(), "1 2 1 / 0 0 0 0")
+	expect(t, "첫날", show("--until", "2026-12-01"), "1 2 0 / 0 1 1 0")
+	expect(t, "둘째 날", show("--since", "2026-12-02", "--until", "2026-12-02"), "1 0 0 / 2 1 1 1")
+	_, out, _ := runCmd("incidents", "--since", "2026-12-02", "--until", "2026-12-02")
+	if !strings.HasPrefix(out, "> 경고: 이 기간의 사건은 0건이지만") || !strings.Contains(out, "- 범위 밖: 사건 2, 불일치 1, 필수 항목 판정 1") {
+		t.Error(out)
+	}
+	if _, out, _ := runCmd("incidents"); strings.Contains(out, "범위 밖") {
+		t.Error(out)
+	}
+}
