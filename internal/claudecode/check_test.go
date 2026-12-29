@@ -321,6 +321,27 @@ func TestStopLogModeAndConditions(t *testing.T) {
 	}
 }
 
+// 본체 세션의 턴 종료에는 에이전트 종류가 비어 온다. when.agent: main 인 항목은 본체에서만 검사한다.
+func TestStopMainAgentCondition(t *testing.T) {
+	e := newEnv(t)
+	e.onlyItems(map[string]string{
+		"st-main": "text: 본체 규칙.\nwhen: {agent: [main]}\ncheck: {target: last_message, not_pattern: 'x', mode: block}",
+	}, "")
+	if r := e.wantBlock("mn", "x"); !strings.Contains(r, "본체 규칙") {
+		t.Errorf("본체의 턴 종료: %q", r)
+	}
+	for name, in := range map[string]map[string]any{
+		"종류가 있는 서브에이전트":    {"hook_event_name": "Stop", "agent_id": "a1", "agent_type": "reviewer"},
+		"종류가 비어 온 서브에이전트":  {"hook_event_name": "Stop", "agent_id": "a1"},
+		"서브에이전트의 턴 종료 이벤트": {"hook_event_name": "SubagentStop", "agent_id": "a1", "agent_type": "reviewer"},
+	} {
+		in["session_id"], in["cwd"], in["last_assistant_message"] = "mn-sub", e.app(), "x"
+		if code, out := e.hook(in); code != 0 || out != "" {
+			t.Errorf("%s: 본체 전용 검사에 걸림: %d %q", name, code, out)
+		}
+	}
+}
+
 func TestStopWithoutChecksIsSilent(t *testing.T) {
 	e := newEnv(t)
 	e.wantQuiet("none", "아무 말")
