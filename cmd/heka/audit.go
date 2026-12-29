@@ -33,6 +33,9 @@ func auditSetup(rg audit.Range, now time.Time) (string, *config.Config, []ledger
 	if err != nil {
 		return "", nil, nil, audit.Scanned{}, err
 	}
+	if err := cfg.SessionJudge.Err(); err != nil {
+		return "", nil, nil, audit.Scanned{}, err
+	}
 	rows := ledger.ReadAll(home)
 	return home, cfg, rows, audit.Scan(home, cfg, rows, rg, now), nil
 }
@@ -90,6 +93,9 @@ func runJudgeSessions(args []string, stdout, stderr io.Writer) int {
 	if !dry { // 세션 기록을 훑기 전에 꺼져 있는지부터 본다
 		cfg, err := config.Load(home)
 		if err != nil {
+			return fail(err)
+		}
+		if err := cfg.SessionJudge.Err(); err != nil {
 			return fail(err)
 		}
 		if len(cfg.SessionJudge.Command) == 0 {
