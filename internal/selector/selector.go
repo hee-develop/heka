@@ -417,12 +417,18 @@ func (s *sel) topicScript(text string) (map[string]judge.Outcome, error) {
 			passed = append(passed, c)
 		}
 	}
-	// 통과한 후보는 어느 길로 들어왔든 낱말 점수가 높은 순으로 남긴다. 점수가 없으면 0 이고, 같으면 id 순이다.
+	// 통과한 후보는 필수 항목을 먼저, 그 안에서는 어느 길로 들어왔든 낱말 점수가 높은 순으로 남긴다. 점수가 없으면 0 이고, 같으면 id 순이다.
 	scores := make(map[string]float64, len(ranked))
 	for _, sc := range ranked {
 		scores[sc.ID] = sc.Score
 	}
 	slices.SortFunc(passed, func(a, b *cand) int {
+		if a.must != b.must {
+			if a.must {
+				return -1
+			}
+			return 1
+		}
 		return cmp.Or(cmp.Compare(scores[b.r.ID], scores[a.r.ID]), cmp.Compare(a.r.ID, b.r.ID))
 	})
 	for i, c := range passed {

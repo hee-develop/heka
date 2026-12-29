@@ -563,3 +563,33 @@ func TestTopicOrderComparesAboutByScore(t *testing.T) {
 	wantIDs(t, r, "b4", "b3", "b1")
 	wantDrop(t, r, "b2", "판정")
 }
+
+// 동작 조건이 없는 필수 항목도 주제 갈래를 지난다. 상한을 넘으면 점수가 낮아도 필수 항목을 먼저 남긴다.
+func TestTopicMaxKeepsMustFirst(t *testing.T) {
+	const must = "must: true\nwhen: {moment: [prompt]}\n"
+	items := map[string]string{
+		"must-low": u + must + "text: 짧은 안내.\nabout: [배포]\nscope: [personal]",
+		"ref-1":    u + "text: 야간 배포 안내.\nabout: [배포]\nscope: [personal]",
+		"ref-2":    u + "text: 야간 배포 승인 안내.\nabout: [배포]\nscope: [personal]",
+		"ref-3":    u + "text: 야간 배포 승인 절차 안내.\nabout: [배포]\nscope: [personal]",
+	}
+	ix, cfg := env(t, items, testCfg)
+	cfg.Judge.Command = script(t, yes)
+	m := Moment{Kind: "prompt", Text: "야간 배포 승인 절차"}
+	r := sel1(t, ix, cfg, m)
+	wantIDs(t, r, "must-low", "ref-3", "ref-2")
+	if d := dropOf(r, "ref-1"); d == nil || d.Stage != "예산" || d.Reason != "참고 항목은 한 번에 최대 3건" {
+		t.Errorf("ref-1 의 탈락 = %v", d)
+	}
+
+	// 필수 항목끼리는 점수가 높은 순, 같으면 id 순이다. 상한은 필수 항목에도 그대로 걸린다.
+	items["must-a"] = u + must + "text: 다른 안내.\nabout: [배포]\nscope: [personal]"
+	items["must-top"] = u + must + "text: 야간 배포 안내문.\nabout: [배포]\nscope: [personal]"
+	items["must-z"] = u + must + "text: 또 다른 안내.\nabout: [배포]\nscope: [personal]"
+	ix, cfg = env(t, items, testCfg)
+	cfg.Judge.Command = script(t, yes)
+	r = sel1(t, ix, cfg, m)
+	wantIDs(t, r, "must-top", "must-a", "must-low")
+	wantDrop(t, r, "must-z", "예산")
+	wantDrop(t, r, "ref-3", "예산")
+}
