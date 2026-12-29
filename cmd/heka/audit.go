@@ -80,7 +80,7 @@ func runJudgeSessions(args []string, stdout, stderr io.Writer) int {
 	fs.BoolVar(&dry, "dry-run", false, "판정 명령을 부르지 않고 대상과 드는 양만 보인다. 아무것도 쓰지 않는다")
 	fs.BoolVar(&rejudge, "rejudge", false, "옛 판으로 판정된 세션도 지금 판으로 다시 판정한다")
 	fs.BoolVar(&asJSON, "json", false, "JSON 으로 출력")
-	fs.BoolVar(&printAgent, "print-launchagent", false, "매일 밤 돌리는 macOS LaunchAgent 정의를 출력만 한다(--since, --limit 이 들어간다)")
+	fs.BoolVar(&printAgent, "print-launchagent", false, "매일 밤 돌리는 macOS LaunchAgent 정의를 출력만 한다(--since, --limit, --tz 가 들어간다)")
 	pos, err := parseMixed(fs, args)
 	if err != nil {
 		return 2
@@ -91,7 +91,7 @@ func runJudgeSessions(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if printAgent {
-		return printLaunchAgent(stdout, stderr, rg.Since, limit)
+		return printLaunchAgent(stdout, stderr, rg.Since, tz, limit)
 	}
 	fail := func(err error) int {
 		fmt.Fprintln(stderr, "heka judge-sessions:", err)
@@ -258,7 +258,7 @@ func runIncidents(args []string, stdout, stderr io.Writer) int {
 }
 
 // printLaunchAgent 는 매일 밤 판정을 돌리는 LaunchAgent 정의를 출력한다. 등록하지는 않는다.
-func printLaunchAgent(stdout, stderr io.Writer, since string, limit int) int {
+func printLaunchAgent(stdout, stderr io.Writer, since, tz string, limit int) int {
 	exe, err := os.Executable()
 	if err == nil {
 		var home string
@@ -266,6 +266,9 @@ func printLaunchAgent(stdout, stderr io.Writer, since string, limit int) int {
 			args := []string{exe, "judge-sessions"}
 			if since != "" {
 				args = append(args, "--since", since)
+			}
+			if tz != "" {
+				args = append(args, "--tz", tz)
 			}
 			if limit > 0 {
 				args = append(args, "--limit", strconv.Itoa(limit))

@@ -523,8 +523,8 @@ func TestJudgeSessionsTargets(t *testing.T) {
 func TestPrintLaunchAgent(t *testing.T) {
 	h := newAuditHome(t, "")
 	before := tree(t, h.home)
-	code, out, _ := runCmd("judge-sessions", "--print-launchagent", "--since", "2026-11-23", "--limit", "5")
-	if code != 0 || !strings.Contains(out, "<string>--since</string>\n    <string>2026-11-23</string>") || !strings.Contains(out, "<string>5</string>") ||
+	code, out, _ := runCmd("judge-sessions", "--print-launchagent", "--since", "2026-11-23", "--limit", "5", "--tz", "Asia/Seoul")
+	if code != 0 || !strings.Contains(out, "<string>--since</string>\n    <string>2026-11-23</string>") || !strings.Contains(out, "<string>5</string>") || !strings.Contains(out, "<string>--tz</string>\n    <string>Asia/Seoul</string>") ||
 		!strings.Contains(out, "<string>"+h.home+"</string>") || tree(t, h.home) != before {
 		t.Errorf("%d %s", code, out)
 	}
