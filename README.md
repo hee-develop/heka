@@ -192,7 +192,7 @@ heka retire <id> --reason <글>
 
 ```
 heka judge-sessions [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--tz 시간대] [--limit N] [--dry-run] [--rejudge] [--json]
-heka judge-sessions --print-launchagent [--since YYYY-MM-DD] [--limit N]
+heka judge-sessions --print-launchagent [--since YYYY-MM-DD] [--limit N] [--tz 시간대]
 heka incidents [--by day|week] [--split YYYY-MM-DD] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--tz 시간대] [--json] [--write]
 ```
 
@@ -213,7 +213,7 @@ heka incidents [--by day|week] [--split YYYY-MM-DD] [--since YYYY-MM-DD] [--unti
 
 원장에는 인용이 들어가지 않습니다. 근거(인용과 설명)는 `audits/evidence/` 에, 숫자만 든 보고서는 `audits/YYYY-MM-DD.md` 에 있습니다. 데이터 폴더를 git 으로 백업한다면 `audits/evidence/` 를 `.gitignore` 에 넣을지 정하세요.
 
-대상이 있는데 판정한 것이 없거나 커버리지가 `min_coverage` 보다 낮거나, 실패한 세션이 있거나, 기록을 읽지 못한 세션이 새로 드러나면 `judge-sessions` 는 종료 코드 1 로 끝나고, `review.notify_command` 가 있으면 알립니다. 실패한 세션은 다음 실행에서 다시 합니다. 읽지 못한 세션은 커버리지의 분모에 남습니다. 다른 판정이 돌고 있으면 "이미 실행 중"이라고 알리고 종료 코드 1 로 끝납니다. 지시문이나 모델을 바꿀 때는 `version` 을 올리고 `--rejudge` 로 다시 판정합니다.
+대상이 있는데 판정한 것이 없거나 커버리지가 `min_coverage` 보다 낮거나, 실패한 세션이 있거나, 기록을 읽지 못한 세션이 새로 드러나면 `judge-sessions` 는 종료 코드 1 로 끝나고, `review.notify_command` 가 있으면 알립니다. 실패한 세션은 다음 실행에서 다시 합니다. 읽지 못한 세션은 커버리지의 분모에 남습니다. 기록을 저장하지 않는 비대화형 실행은 Claude Code 의 `history.jsonl` 에 그 세션이 없는 것으로 가려 "자동 실행"으로 빼고 셉니다. 가릴 수 없으면 읽기 실패로 둡니다. 다른 판정이 돌고 있으면 "이미 실행 중"이라고 알리고 종료 코드 1 로 끝납니다. 지시문이나 모델을 바꿀 때는 `version` 을 올리고 `--rejudge` 로 다시 판정합니다.
 
 ## 화면: heka gui
 
