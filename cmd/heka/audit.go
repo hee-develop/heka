@@ -146,12 +146,16 @@ func runJudgeSessions(args []string, stdout, stderr io.Writer) int {
 	if len(chosen) > 0 {
 		for _, s := range sc.Sessions {
 			if !slices.Contains(todo, s) {
-				why := "이미 지금 판으로 판정함"
-				switch s.State {
-				case audit.StateOutdated:
-					why = "옛 판으로 판정함. 다시 하려면 --rejudge"
-				case audit.StateUnreadable:
+				why := fmt.Sprintf("이미 지금 판(%d)으로 판정함. 다시 하려면 session_judge.version 을 올리고 --rejudge", cfg.SessionJudge.Version)
+				switch {
+				case s.State == audit.StateUnreadable:
 					why = "기록을 읽지 못함"
+				case s.Rec == nil:
+					why = "판정한 뒤에 기록이 없어짐"
+				case s.Active:
+					why = "판정한 뒤 다시 이어져 아직 진행 중"
+				case s.State == audit.StateOutdated:
+					why = "옛 판으로 판정함. 다시 하려면 --rejudge"
 				}
 				fmt.Fprintf(stderr, "heka judge-sessions: %s 는 판정하지 않습니다(%s)\n", s.ID, why)
 			}

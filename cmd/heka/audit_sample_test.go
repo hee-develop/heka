@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hee-develop/heka/internal/ledger"
 )
@@ -282,6 +283,37 @@ func TestJudgeChosenSessions(t *testing.T) {
 	}
 	if code, _, _ := runCmd("judge-sessions", "--session", "s2", "--print-launchagent"); code != 2 {
 		t.Errorf("--print-launchagent 와 함께 = %d", code)
+	}
+}
+
+// 고른 세션을 판정하지 않으면 실제 까닭을 말한다.
+func TestChosenSessionSkippedReason(t *testing.T) {
+	h := newAuditHome(t, "")
+	h.simple("s1", "2026-12-01")
+	runCmd("judge-sessions")
+	h.config("2", "")
+	reason := func(args ...string) string {
+		_, _, errb := runCmd(append([]string{"judge-sessions", "--session", "s1"}, args...)...)
+		return errb
+	}
+	if r := reason(); !strings.Contains(r, "--rejudge") {
+		t.Error("옛 판:", r)
+	}
+	// 판정한 뒤 다시 이어져 아직 진행 중이다.
+	p := filepath.Join(h.fake, "projects", "s1.jsonl")
+	b, _ := os.ReadFile(p)
+	h.write(p, string(b)+line("s1-3", time.Now().UTC().Format("2006-01-02T15:04:05.000Z"), "assistant", text("더"))+"\n")
+	if r := reason("--rejudge"); !strings.Contains(r, "진행 중") || strings.Contains(r, "지금 판") {
+		t.Error("진행 중:", r)
+	}
+	h.write(p, string(b))
+	runCmd("judge-sessions", "--session", "s1", "--rejudge")
+	if r := reason("--rejudge"); !strings.Contains(r, "지금 판(2)") || !strings.Contains(r, "version") {
+		t.Error("같은 판:", r)
+	}
+	os.Remove(p)
+	if r := reason("--rejudge"); !strings.Contains(r, "기록이 없어짐") {
+		t.Error("기록 없음:", r)
 	}
 }
 

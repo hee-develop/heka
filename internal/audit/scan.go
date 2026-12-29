@@ -84,6 +84,7 @@ type Session struct {
 	Rec        *claudecode.Record   // 읽지 못한 세션은 nil
 	Failure    *ledger.SessionJudge // 마지막 시도가 실패했고 아직 판정을 기다리면 그 기록
 	Noted      bool                 // 읽기 실패를 이미 원장에 남겼음
+	Active     bool                 // 판정한 뒤 다시 이어져 아직 끝나지 않음
 	Prompts    int                  // 원장에 남은 본체 프롬프트의 수
 	days       map[string]bool      // 활동한 날
 	delivered  map[string][]delivery
@@ -325,6 +326,7 @@ func Scan(home string, cfg *config.Config, rows []ledger.Row, rg Range, now time
 			out.Excluded.Active++
 			continue
 		}
+		ses.Active = active
 		switch j := ses.Judged; {
 		case j == nil && ses.Failure != nil:
 			ses.State = StateFailed
