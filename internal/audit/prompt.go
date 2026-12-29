@@ -98,7 +98,7 @@ type shown struct {
 }
 
 // firstInput 은 조각 하나의 1차 입력과 거기 적은 항목들을 만든다.
-// 항목은 그 조각이 끝나기 전에 전달됐고 그 조각의 어느 자리에라도 걸리는 것만 적는다. 지금 파일이 없는 항목은 주입문을 알 수 없어 뺀다.
+// 항목은 그 조각이 끝나기 전에 전달됐고 그 조각의 어느 자리에라도 걸리는 것만 적는다. 훅이 이미 넣은 것은 걸린 것이다. 지금 파일이 없는 항목은 주입문을 알 수 없어 뺀다.
 func (s *Session) firstInput(cfg *config.Config, items map[string]*item.Item, chunks []chunk, n, limit int) (string, []shown) {
 	c, entries := chunks[n], s.Rec.Entries
 	var ids []string
@@ -107,7 +107,7 @@ func (s *Session) firstInput(cfg *config.Config, items map[string]*item.Item, ch
 		for _, d := range ds {
 			earliest(first, id, d.at)
 		}
-		if items[id] != nil && s.appliesIn(cfg, items[id], entries[c.from:c.to+1]) && (n == len(chunks)-1 || first[id].Before(entries[c.to].Time)) {
+		if items[id] != nil && (hooked(s.delivered[id], entries[c.to].Time) || s.appliesIn(cfg, items[id], entries[c.from:c.to+1])) && (n == len(chunks)-1 || first[id].Before(entries[c.to].Time)) {
 			ids = append(ids, id)
 		}
 	}

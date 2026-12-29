@@ -75,19 +75,95 @@ func TestItemsThatDoNotApplyAreNotMatched(t *testing.T) {
 	expect(t, "없는 것으로 봄", h.events()[0]["bucket"], ledger.BucketUnregistered)
 }
 
-// 저장소를 옮겨 다닌 세션에서는 잘못한 행동을 한 폴더로 본다.
-func TestConditionsFollowTheFolderOfTheAction(t *testing.T) {
+// moved 는 beta 에서 규칙을 받고, alpha 와 beta 에서 하나씩 잘못하는 세션이다. 규칙은 beta 에만 걸린다.
+func moved(t *testing.T, hooked bool) auditHome {
 	h := newAuditHome(t, "locations:\n  - path: /alpha\n  - path: /beta\n")
 	h.itemWith("the-rule", "personal", "when:\n  repo: [beta]\n")
-	h.rows(hookRow("2026-12-01T10:00:00.500Z", "s1", "", "the-rule"))
-	h.session("s1", at(line("u1", "2026-12-01T10:00:00.000Z", "user", "세션이름 s1"), "/alpha"), at(line("a2", "2026-12-01T10:01:00.000Z", "assistant", text("했음")), "/alpha"),
-		at(line("a3", "2026-12-01T10:02:00.000Z", "assistant", text("또")), "/beta"))
-	h.first("s1", answer(eventJSON("rule_violation", "m2", "m2", "가하나", "the-rule"), eventJSON("rule_violation", "m3", "m3", "나둘", "the-rule")))
+	h.rows(hookRow("2026-12-01T10:00:00.500Z", "s1", ""))
+	ls := []string{line("u1", "2026-12-01T10:00:00.000Z", "user", "세션이름 s1")}
+	if hooked {
+		h.rows(hookRow("2026-12-01T10:01:00.500Z", "s1", "", "the-rule"))
+		ls = append(ls, line("a2", "2026-12-01T10:01:00.000Z", "assistant", text("시작")))
+	} else {
+		ls = append(ls, line("a2", "2026-12-01T10:01:00.000Z", "assistant", use("t1", "mcp__heka__heka_find", map[string]any{"query": "규칙"})),
+			line("r2", "2026-12-01T10:01:01.000Z", "user", []map[string]any{{"type": "tool_result", "tool_use_id": "t1", "content": text("[the-rule] the-rule 의 주입문")}}))
+	}
+	for i := range ls {
+		ls[i] = at(ls[i], "/beta")
+	}
+	h.session("s1", append(ls, at(line("a3", "2026-12-01T10:02:00.000Z", "assistant", text("했음")), "/alpha"),
+		at(line("a4", "2026-12-01T10:03:00.000Z", "assistant", text("또")), "/beta"))...)
+	return h
+}
+
+// 저장소를 옮겨 다닌 세션에서는 잘못한 행동을 한 폴더로 본다.
+func TestConditionsFollowTheFolderOfTheAction(t *testing.T) {
+	h := moved(t, false)
+	h.first("s1", answer(eventJSON("rule_violation", "m3", "m3", "가하나 the-rule", "the-rule"), eventJSON("rule_violation", "m4", "m4", "나둘", "the-rule")))
 	h.confirm("가하나", "")
 	h.confirm("나둘", "the-rule")
-	runCmd("judge-sessions")
+	_, out, _ := runCmd("judge-sessions")
 	ev := h.events()
 	expect(t, "갈래", fmt.Sprint(ev[0]["bucket"], " ", ev[1]["bucket"]), ledger.BucketUnregistered+" "+ledger.BucketDelivered)
+	// 조건 때문에 뺀 수와 1차의 선택을 무효로 본 까닭은 원장에도 남는다.
+	expect(t, "원장", fmt.Sprint(ev[0]["unfit_candidates"], " ", ev[0]["first_void"], " ", ev[1]["unfit_candidates"], " ", ev[1]["first_void"]), "1 not_applicable <nil> <nil>")
+	tot := h.total()
+	expect(t, "집계", fmt.Sprint(tot["unfit_candidates"], tot["first_void"], tot["first_void_later"]), "1 1 0")
+	if !strings.Contains(out, "조건이 맞지 않아 후보에서 뺀 항목 1") {
+		t.Error(out)
+	}
+}
+
+// 훅이 이미 넣은 항목은 그 뒤에 다른 폴더에서 어겨도 걸리는 것이다. 넣었다는 사실이 적용됐다는 증거다.
+func TestHookDeliveredItemsStayCandidates(t *testing.T) {
+	h := moved(t, true)
+	h.first("s1", answer(eventJSON("rule_violation", "m3", "m3", "가하나", "the-rule")))
+	h.confirm("가하나", "the-rule")
+	runCmd("judge-sessions")
+	ev := h.events()
+	expect(t, "갈래", fmt.Sprint(ev[0]["bucket"], " ", ev[0]["unfit_candidates"]), ledger.BucketDelivered+" <nil>")
+
+	// 긴 세션을 나눠 그 폴더의 토막만 든 조각에서도 1차가 그 항목을 본다.
+	h = moved(t, true)
+	p := filepath.Join(h.home, "config.yaml")
+	b, _ := os.ReadFile(p)
+	h.write(p, strings.Replace(string(b), "  version: 1\n", "  version: 1\n  chunk_chars: 8\n", 1))
+	runCmd("judge-sessions")
+	checked := 0
+	for i := 1; i <= h.calls(); i++ {
+		_, rec, _ := strings.Cut(h.input(i), "\n[기록 ")
+		if strings.Contains(rec, "[m3]") && !strings.Contains(rec, "[m4]") {
+			checked++
+			expect(t, "조각의 항목", strings.Contains(h.input(i), "- id: the-rule\n"), "true")
+		}
+	}
+	expect(t, "그 폴더만 든 조각", checked > 0, "true")
+}
+
+// 교정 뒤에 등록된 항목이 같은 세션에 다시 주입되면 1차에도 보인다. 1차가 그것을 고르면 그 선택은 무효이고 2차의 답을 쓴다.
+func TestFirstChoiceOfLaterItemIsVoid(t *testing.T) {
+	for confirm, want := range map[string]string{
+		`{"real":true,"item":"then-rule","later_item":"later-rule"}`: "delivered then-rule registered_later",
+		`{"real":true,"item":"","later_item":"later-rule"}`:          "unregistered later-rule registered_later",
+		`{"real":true,"item":"","later_item":""}`:                    "unregistered <nil> registered_later",
+		`{"real":false,"item":"then-rule"}`:                          "disputed <nil> registered_later",
+	} {
+		h := correctionHome(t, "")
+		h.item("then-rule", "그때 있던 규칙", false)
+		h.item("later-rule", "나중에 등록한 규칙", false)
+		h.rows(hookRow("2026-12-01T10:00:00.600Z", "s1", "", "then-rule"), addRow("2026-11-25T00:00:00.000Z", "then-rule"),
+			addRow("2026-12-01T10:03:10.000Z", "later-rule"), hookRow("2026-12-01T10:03:30.000Z", "s1", "", "later-rule"))
+		h.first("s1", answer(eventJSON("user_correction", "m3", "m2", "가전달", "later-rule")))
+		h.write(filepath.Join(h.fake, "confirm", "가전달"), confirm)
+		_, out, _ := runCmd("judge-sessions")
+		e := h.events()[0]
+		expect(t, confirm, fmt.Sprint(e["bucket"], " ", e["item"], " ", e["first_void"]), want)
+		tot := h.total()
+		expect(t, "집계", fmt.Sprint(tot["first_void"], tot["first_void_later"]), "1 1")
+		if !strings.Contains(out, "1차 선택 무효 1") {
+			t.Error(out)
+		}
+	}
 }
 
 func TestLookedUpDeliveriesAreCountedApart(t *testing.T) {

@@ -78,9 +78,9 @@ func lastBefore(ds []delivery, t time.Time) (last delivery, ok bool) {
 	return last, ok
 }
 
-// lookupOnly 는 t 보다 앞선 전달이 모두 조회인가다.
-func lookupOnly(ds []delivery, t time.Time) bool {
-	return !slices.ContainsFunc(ds, func(d delivery) bool { return !d.lookup && d.at.Before(t) })
+// hooked 는 t 전에 훅이 넣은 적이 있는가다. 조회로 본 것은 치지 않는다.
+func hooked(ds []delivery, t time.Time) bool {
+	return slices.ContainsFunc(ds, func(d delivery) bool { return !d.lookup && d.at.Before(t) })
 }
 
 // changed 는 전달한 뒤에 항목이 바뀌었는가다. 견줄 것이 없으면 거짓이다.

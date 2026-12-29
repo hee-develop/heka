@@ -22,6 +22,12 @@ const (
 	WhyRegisteredLater = "registered_later" // 미등록: 다루는 항목이 그 행동 뒤에 등록됨
 )
 
+// 1차가 고른 항목을 무효로 본 까닭이다. 이때는 2차의 답을 그대로 쓴다.
+const (
+	VoidRegisteredLater = "registered_later" // 그 행동 뒤에 등록된 항목
+	VoidNotApplicable   = "not_applicable"   // 범위·저장소·에이전트 조건이 맞지 않는 항목
+)
+
 // 사건의 종류다.
 const (
 	KindUserCorrection = "user_correction" // 사용자가 에이전트의 잘못을 고쳐 줌
@@ -46,10 +52,12 @@ type JudgedEvent struct {
 	Kind          string `json:"kind,omitempty"`
 	Bucket        string `json:"bucket"`
 	Why           string `json:"why,omitempty"`
-	Item          string `json:"item,omitempty"`           // 사건을 다루는 항목. 없으면 비고, 답이 갈린 사건에는 적지 않는다
-	AlsoViolation bool   `json:"also_violation,omitempty"` // 교정인데 위반으로도 잡힘
-	LookupOnly    bool   `json:"lookup_only,omitempty"`    // 전달됐는데 위반인데, 훅이 넣은 적 없이 에이전트가 조회로만 봄
-	ItemChanged   bool   `json:"item_changed,omitempty"`   // 전달한 뒤에 항목 파일이 바뀜. 전달한 글이 지금 글과 다를 수 있다
+	Item          string `json:"item,omitempty"`             // 사건을 다루는 항목. 없으면 비고, 답이 갈린 사건에는 적지 않는다
+	AlsoViolation bool   `json:"also_violation,omitempty"`   // 교정인데 위반으로도 잡힘
+	FirstVoid     string `json:"first_void,omitempty"`       // 1차의 항목 선택을 무효로 본 까닭
+	Unfit         int    `json:"unfit_candidates,omitempty"` // 조건이 맞지 않아 2차 후보에서 뺀 항목의 수
+	LookupOnly    bool   `json:"lookup_only,omitempty"`      // 전달됐는데 위반인데, 훅이 넣은 적 없이 에이전트가 조회로만 봄
+	ItemChanged   bool   `json:"item_changed,omitempty"`     // 전달한 뒤에 항목 파일이 바뀜. 전달한 글이 지금 글과 다를 수 있다
 }
 
 // JudgedItem 은 전달된 필수 항목 하나의 판정이다.

@@ -71,10 +71,20 @@ type Bucket struct {
 	Violations   int      `json:"rule_violations"`      // incidents 가운데 알려진 규칙 위반
 	Both         int      `json:"also_violation"`       // 사용자 교정 가운데 위반으로도 잡힌 것
 	Unmerged     int      `json:"same_action_unmerged"` // 교정과 위반이 함께 남은 행동의 수. 한쪽에 항목이 없어 합치지 못한 것이라, 같은 잘못이 두 건일 수 있다
+	FirstVoid    int      `json:"first_void"`           // 찾은 것(사건과 불일치) 가운데 1차의 항목 선택이 무효라 2차의 답을 쓴 것
+	VoidLater    int      `json:"first_void_later"`     // first_void 가운데 그 행동 뒤에 등록된 항목을 고른 것
+	Unfit        int      `json:"unfit_candidates"`     // 조건이 맞지 않아 2차 후보에서 뺀 항목. 찾은 것마다 센 합이다
 	Items        Verdicts `json:"items"`
 }
 
 func (b *Bucket) event(e ledger.JudgedEvent) {
+	b.Unfit += e.Unfit
+	if e.FirstVoid != "" {
+		b.FirstVoid++
+		if e.FirstVoid == ledger.VoidRegisteredLater {
+			b.VoidLater++
+		}
+	}
 	switch e.Bucket {
 	case ledger.BucketDelivered:
 		b.Delivered++
@@ -470,6 +480,8 @@ func (r Report) Text() string {
 	}
 	fmt.Fprintf(&b, "- 한 행동에 교정과 위반이 따로 남은 것: %d. 한쪽에 항목이 없어 합치지 못했고, 같은 잘못이 두 건으로 세였을 수 있다\n", t.Unmerged)
 	fmt.Fprintf(&b, "- 불일치: %d (찾은 것의 %d%%). 사건 수에 넣지 않았다. 그중 1차가 놓친 전달된 항목을 2차가 고른 것 %d\n", t.Disputed, t.DisputedRate, t.FirstMissed)
+	fmt.Fprintf(&b, "- 1차 선택 무효 %d: 그 행동 뒤에 등록된 항목을 고름 %d, 조건이 맞지 않는 항목을 고름 %d. 2차의 답을 썼다\n", t.FirstVoid, t.VoidLater, t.FirstVoid-t.VoidLater)
+	fmt.Fprintf(&b, "- 조건이 맞지 않아 후보에서 뺀 항목 %d (찾은 것마다 센 합)\n", t.Unfit)
 	fmt.Fprintf(&b, "- 전달됐는데 위반 %d 가운데 전달 뒤 항목이 바뀐 것: %d\n", t.Delivered, t.Changed)
 	fmt.Fprintf(&b, "- 전달됐는데 위반 %d 가운데 훅이 넣은 적 없이 조회로만 본 것: %d\n", t.Delivered, t.LookupOnly)
 	fmt.Fprintf(&b, "- 미등록 %d: 후보가 없던 것 %d, 후보가 모두 아니라고 한 것 %d, 행동 뒤에 등록된 것 %d. 검색이 찾지 못한 항목이 섞일 수 있다\n",
