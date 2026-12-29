@@ -266,6 +266,10 @@ func TestWhyPick(t *testing.T) {
 	if got := whyLine(row); !strings.Contains(got, want) {
 		t.Errorf("모델 후보 줄:\n%s", got)
 	}
+	row.Pick = &ledger.Pick{Listed: 14, Error: true, Timeout: true}
+	if got := whyLine(row); !strings.Contains(got, "모델 후보: 늦어서 버림") {
+		t.Errorf("시간 초과: %q", got)
+	}
 	row.Pick = &ledger.Pick{Listed: 14, Error: true}
 	if got := whyLine(row); !strings.HasSuffix(got, " | 모델 후보: 오류") {
 		t.Errorf("오류: %s", got)

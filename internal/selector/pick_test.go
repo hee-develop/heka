@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/hee-develop/heka/internal/config"
+	"github.com/hee-develop/heka/internal/judge"
 )
 
 // 모델 후보(기록 전용) 갈래의 시험 자료. 이름이 곧 id 다.
@@ -237,5 +238,73 @@ func TestPickSubagentStart(t *testing.T) {
 	r, err := Select(context.Background(), ix, cfg, Moment{Kind: "subagent_start", Text: pickAsk, Today: "2026-11-15"})
 	if err != nil || r.Pick == nil || r.Pick.Listed != 4 {
 		t.Errorf("%+v %v", r.Pick, err)
+	}
+}
+
+// 고르기는 제때 끝났지만 고른 항목의 판정이 늦는 경우다. 판정이 끊긴 기록은 버리고 지금 방식의 결과만 돌려준다.
+func TestPickLateJudgeDropped(t *testing.T) {
+	cmd := script(t, `in=$(cat); case "$in" in
+*"[항목 목록]"*) echo '{"inject": ["p-gamma", "p-alpha"]}';;
+*"id: p-alpha"*) echo '{"inject": true, "reason": "맞음"}';;
+*) sleep 30;; esac`)
+	ix, cfg := env(t, pickItems, testCfg)
+	cfg.Judge.Command = cmd
+	cfg.Judge.Candidates = 1
+	cfg.Judge.Pick = config.Pick{Mode: "record", Instruction: "목록에서 고른다", Max: 8}
+	ctx, cancel := context.WithTimeout(context.Background(), pickMargin+2*time.Second)
+	defer cancel()
+	r, err := Select(ctx, ix, cfg, Moment{Kind: "prompt", Text: pickAsk, Today: "2026-11-15"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ctx.Err() != nil {
+		t.Error("시간 상한이 지난 뒤에야 끝남")
+	}
+	wantIDs(t, r, "p-alpha")
+	// 목록 수는 끊은 갈래가 제때 정리됐을 때만 남으므로 보지 않는다.
+	if p := r.Pick; p == nil || !p.Error || !p.Timeout || p.Items == nil || len(p.Items) != 0 {
+		t.Errorf("Pick = %+v", p)
+	}
+}
+
+// 지금 방식이 고르기의 마감보다 늦게 끝나도, 이미 받은 답과 다시 쓰는 판정만으로 된 기록은 남긴다.
+func TestPickKeepsFinishedRecordAfterDeadline(t *testing.T) {
+	cmd := script(t, `in=$(cat); case "$in" in
+*"[항목 목록]"*) echo '{"inject": ["p-alpha"]}';;
+*) sleep 1.5; echo '{"inject": true, "reason": "맞음"}';; esac`)
+	ix, cfg := env(t, pickItems, testCfg)
+	cfg.Judge.Command = cmd
+	cfg.Judge.Candidates = 1
+	cfg.Judge.Pick = config.Pick{Mode: "record", Instruction: "목록에서 고른다", Max: 8}
+	ctx, cancel := context.WithTimeout(context.Background(), pickMargin+time.Second)
+	defer cancel()
+	r, err := Select(ctx, ix, cfg, Moment{Kind: "prompt", Text: pickAsk, Today: "2026-11-15"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantIDs(t, r, "p-alpha")
+	if a := pickOf(r, "p-alpha"); a == nil || !a.Reused || !a.Inject {
+		t.Errorf("Pick = %+v", r.Pick)
+	}
+}
+
+// 기록 갈래의 고루틴에서 난 패닉은 프로세스를 끝내지 않고 오류 기록이 된다.
+func TestPickPanicBecomesError(t *testing.T) {
+	ctx := context.Background()
+	// 색인이 없어 목록을 만들다 패닉이 난다.
+	if pr := <-(&sel{}).startPick(ctx); pr == nil || pr.out.Err == nil {
+		t.Errorf("목록 만들기: %+v", pr)
+	}
+	// 설정이 없어 기록을 만들다 패닉이 난다.
+	ch := make(chan *pickRun, 1)
+	ch <- &pickRun{}
+	if p := (&sel{}).recordPick(ctx, ch, nil); p == nil || !p.Error || p.Timeout || p.Items == nil {
+		t.Errorf("기록 만들기: %+v", p)
+	}
+	// 고른 항목의 본문이 없어 한 건씩 판정하다 패닉이 난다.
+	ch <- &pickRun{out: judge.PickOutcome{Inject: []string{"x"}}}
+	p := (&sel{cfg: &config.Config{}}).recordPick(ctx, ch, nil)
+	if p == nil || len(p.Items) != 1 || !p.Items[0].Error || p.Items[0].Inject {
+		t.Errorf("한 건씩 판정: %+v", p)
 	}
 }

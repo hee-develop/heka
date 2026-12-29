@@ -527,3 +527,69 @@ func TestGatherThenFit(t *testing.T) {
 		t.Errorf("Select 와 같아야 함: %+v vs %+v", gk, want.Injections)
 	}
 }
+
+// 판정을 통과한 참고 항목이 상한을 넘으면 후보로 들어온 순서가 아니라 낱말 점수로 남긴다.
+func TestTopicMaxKeepsHighestScore(t *testing.T) {
+	items := map[string]string{
+		"a1": u + "text: 첫째 안내.\nabout: [배포]\nscope: [personal]",
+		"a2": u + "text: 둘째 안내.\nabout: [배포]\nscope: [personal]",
+		"a3": u + "text: 셋째 안내.\nabout: [배포]\nscope: [personal]",
+		"zz": u + "text: 야간 배포 승인 절차는 당번에게 묻는다.\nabout: [당번]\nscope: [personal]",
+	}
+	ix, cfg := env(t, items, testCfg)
+	cfg.Judge.Command = script(t, yes)
+	r := sel1(t, ix, cfg, Moment{Kind: "prompt", Text: "야간 배포 승인 절차"})
+	// a1, a2, a3 은 점수가 같아 id 순이다.
+	wantIDs(t, r, "zz", "a1", "a2")
+	if d := dropOf(r, "a3"); d == nil || d.Stage != "예산" || d.Reason != "참고 항목은 한 번에 최대 3건" {
+		t.Errorf("a3 의 탈락 = %v", d)
+	}
+	if !strings.Contains(r.Injections[1].Why, `주제어 "배포"`) {
+		t.Errorf("Why = %q", r.Injections[1].Why)
+	}
+}
+
+// 주제어로 들어온 후보도 같은 점수로 견준다. 통과하지 못한 후보는 자리를 차지하지 않는다.
+func TestTopicOrderComparesAboutByScore(t *testing.T) {
+	items := map[string]string{
+		"b1": u + "text: 짧은 안내.\nabout: [배포]\nscope: [personal]",
+		"b2": u + "text: 야간 배포 승인 안내.\nabout: [배포]\nscope: [personal]",
+		"b3": u + "text: 야간 배포 안내.\nabout: [배포]\nscope: [personal]",
+		"b4": u + "text: 야간 배포 승인 절차 안내.\nabout: [배포]\nscope: [personal]",
+	}
+	ix, cfg := env(t, items, testCfg)
+	cfg.Judge.Command = script(t, `in=$(cat); case "$in" in *"id: b2"*) echo '{"inject": false, "reason": "아님"}';; *) echo '{"inject": true, "reason": "맞음"}';; esac`)
+	r := sel1(t, ix, cfg, Moment{Kind: "prompt", Text: "야간 배포 승인 절차"})
+	wantIDs(t, r, "b4", "b3", "b1")
+	wantDrop(t, r, "b2", "판정")
+}
+
+// 동작 조건이 없는 필수 항목도 주제 갈래를 지난다. 상한을 넘으면 점수가 낮아도 필수 항목을 먼저 남긴다.
+func TestTopicMaxKeepsMustFirst(t *testing.T) {
+	const must = "must: true\nwhen: {moment: [prompt]}\n"
+	items := map[string]string{
+		"must-low": u + must + "text: 짧은 안내.\nabout: [배포]\nscope: [personal]",
+		"ref-1":    u + "text: 야간 배포 안내.\nabout: [배포]\nscope: [personal]",
+		"ref-2":    u + "text: 야간 배포 승인 안내.\nabout: [배포]\nscope: [personal]",
+		"ref-3":    u + "text: 야간 배포 승인 절차 안내.\nabout: [배포]\nscope: [personal]",
+	}
+	ix, cfg := env(t, items, testCfg)
+	cfg.Judge.Command = script(t, yes)
+	m := Moment{Kind: "prompt", Text: "야간 배포 승인 절차"}
+	r := sel1(t, ix, cfg, m)
+	wantIDs(t, r, "must-low", "ref-3", "ref-2")
+	if d := dropOf(r, "ref-1"); d == nil || d.Stage != "예산" || d.Reason != "참고 항목은 한 번에 최대 3건" {
+		t.Errorf("ref-1 의 탈락 = %v", d)
+	}
+
+	// 필수 항목끼리는 점수가 높은 순, 같으면 id 순이다. 상한은 필수 항목에도 그대로 걸린다.
+	items["must-a"] = u + must + "text: 다른 안내.\nabout: [배포]\nscope: [personal]"
+	items["must-top"] = u + must + "text: 야간 배포 안내문.\nabout: [배포]\nscope: [personal]"
+	items["must-z"] = u + must + "text: 또 다른 안내.\nabout: [배포]\nscope: [personal]"
+	ix, cfg = env(t, items, testCfg)
+	cfg.Judge.Command = script(t, yes)
+	r = sel1(t, ix, cfg, m)
+	wantIDs(t, r, "must-top", "must-a", "must-low")
+	wantDrop(t, r, "must-z", "예산")
+	wantDrop(t, r, "ref-3", "예산")
+}

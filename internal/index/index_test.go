@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -202,6 +203,27 @@ func TestLexical(t *testing.T) {
 	ix2 := open(t, home)
 	if got, _ := ix2.Lexical("결제를 바꿔", 3); len(got) == 0 || got[0].ID != "c" {
 		t.Errorf("한글 조각: %v", got)
+	}
+}
+
+// 희소도가 제각각인 조각이 여럿이면 더하는 순서에 따라 소수 끝자리가 달라진다. 같은 질의의 점수는 부를 때마다 같아야 한다.
+func TestLexicalScoreIsStable(t *testing.T) {
+	home := t.TempDir()
+	words := []string{"alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india", "juliet", "kilo", "lima"}
+	for i := range words {
+		mk(t, home, "it-"+words[i], "text: "+strings.Join(words[i:], " ")+"\nabout: [x]\nscope: [x]\nsource: user")
+	}
+	build(t, home)
+	ix := open(t, home)
+	query := strings.Join(words, " ")
+	first, err := ix.Lexical(query, len(words))
+	if err != nil || len(first) != len(words) {
+		t.Fatalf("Lexical = %v %v", first, err)
+	}
+	for i := range 50 {
+		if got, err := ix.Lexical(query, len(words)); err != nil || !reflect.DeepEqual(got, first) {
+			t.Fatalf("%d번째 호출의 점수가 다름: %v %v, 처음 %v", i+1, got, err, first)
+		}
 	}
 }
 

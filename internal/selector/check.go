@@ -88,10 +88,5 @@ func stopWhenOK(r *index.Record, m Moment) bool {
 			return false
 		}
 	}
-	if vs := r.When["agent"]; len(vs) > 0 {
-		if m.Agent == "" || !slices.Contains(vs, m.Agent) {
-			return false
-		}
-	}
-	return true
+	return agentOK(r, m.Agent)
 }

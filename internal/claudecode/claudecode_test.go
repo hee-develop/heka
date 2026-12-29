@@ -6,8 +6,10 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -887,5 +889,70 @@ func TestLedgerPick(t *testing.T) {
 	items, _ := got["items"].([]any)
 	if len(items) != 1 || items[0].(map[string]any)["id"] != "topic-deploy" || items[0].(map[string]any)["direct"] != true || items[0].(map[string]any)["judged"] != true {
 		t.Errorf("items = %v", items)
+	}
+}
+
+// 기록 갈래가 훅의 시간 상한보다 오래 걸려도 넣을 글은 그대로 나가고, 버린 호출의 프로세스는 남지 않는다.
+func TestSlowPickKeepsInjection(t *testing.T) {
+	e := newEnv(t)
+	dir := t.TempDir()
+	write := func(name, body string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	judge := write("judge.sh", `cat >/dev/null; echo '{"inject": true, "reason": "맞음"}'`)
+	// 래퍼가 실제 명령을 자식으로 띄우는 꼴이다. 자식의 번호를 남긴다.
+	pick := write("pick.sh", `cat >/dev/null; sleep 30 & echo $! > "$(dirname "$0")/child"; wait`)
+	config := func(mode string) {
+		e.writeConfig(strings.ReplaceAll(cfgTmpl, "judge: {command: [JUDGE], instruction: 지시문, timeout: 5s}",
+			"judge:\n  command: ["+judge+"]\n  instruction: 지시문\n  timeout: 5s\n  pick:\n    mode: "+mode+"\n    command: ["+pick+"]\n    instruction: 고른다\n    timeout: 30s\n"))
+	}
+	old := limitLong
+	limitLong = 4 * time.Second
+	defer func() { limitLong = old }()
+
+	const ask = "커밋해 줘. 배포 점검은 뭘 보지?"
+	config("off")
+	off := e.prompt("slow-off", ask)
+	config("record")
+	on := e.prompt("slow-on", ask)
+	if on == nil || off == nil {
+		t.Fatalf("출력이 비었음: record %v, off %v", on, off)
+	}
+	if !strings.Contains(off.Specific.Context, "쓰기 전에 상태를 본다") || !strings.Contains(off.Specific.Context, "배포는 점검표를 따른다") {
+		t.Fatalf("기록을 끈 결과 = %q", off.Specific.Context)
+	}
+	if on.Specific.Context != off.Specific.Context {
+		t.Errorf("기록을 켠 결과 = %q, 기대 %q", on.Specific.Context, off.Specific.Context)
+	}
+
+	b, err := os.ReadFile(filepath.Join(dir, "child"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	alive := true
+	for end := time.Now().Add(time.Second); alive && time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		alive = syscall.Kill(pid, 0) == nil
+	}
+	if alive {
+		_ = syscall.Kill(pid, syscall.SIGKILL)
+		t.Error("버린 고르기 호출의 자식 프로세스가 남아 있음")
+	}
+
+	rows := e.ledgerRows()
+	if len(rows) == 0 {
+		t.Fatal("원장 줄이 없음")
+	}
+	// 목록 수는 끊은 갈래가 제때 정리됐을 때만 남으므로 보지 않는다.
+	p, _ := rows[len(rows)-1]["pick"].(map[string]any)
+	if p == nil || p["error"] != true || p["timeout"] != true {
+		t.Errorf("늦어서 버린 기록 = %v", p)
 	}
 }
