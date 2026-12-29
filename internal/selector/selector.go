@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/hee-develop/heka/internal/config"
@@ -21,6 +22,13 @@ import (
 
 // topicMax 는 주제 갈래가 한 번에 넣는 참고 항목의 상한이다.
 const topicMax = 3
+
+// pickMargin 은 기록 갈래를 순간의 시간 상한보다 얼마나 먼저 끊는지다. 고른 결과를 세션 상태에 적고 내보낼 시간을 남긴다.
+// 세션 상태의 잠금을 기다리는 시간이 최대 1초라 그보다 넉넉히 둔다.
+const pickMargin = 2 * time.Second
+
+// pickReap 은 끊은 기록 갈래가 자식 프로세스를 정리하고 돌아오기를 기다리는 상한이다.
+const pickReap = 200 * time.Millisecond
 
 // Moment 는 선별기에 들어오는 순간 하나다.
 type Moment struct {
@@ -280,17 +288,41 @@ func (s *sel) topic() error {
 	if text == "" {
 		return nil
 	}
-	// 기록 갈래는 지금 방식과 동시에 시작하고, 지금 방식이 끝난 뒤 결과를 받는다.
-	var pick <-chan *pickRun
-	if s.cfg.Judge.PickRecording() {
-		pick = s.startPick()
-	}
-	judged, err := s.topicScript(text)
-	if err != nil {
+	if !s.cfg.Judge.PickRecording() {
+		_, err := s.topicScript(text)
 		return err
 	}
-	if pick != nil {
-		s.pick = s.finishPick(<-pick, judged)
+	// 기록 갈래는 지금 방식과 동시에 시작하고, 지금 방식이 끝난 뒤 결과를 받는다.
+	// 순간의 시간 상한보다 pickMargin 만큼 먼저 끊으므로, 늦어도 이미 고른 것을 내보내는 데는 영향이 없다.
+	ctx, cancel := context.WithCancel(s.ctx)
+	if end, ok := s.ctx.Deadline(); ok {
+		cancel()
+		ctx, cancel = context.WithDeadline(s.ctx, end.Add(-pickMargin))
+	}
+	defer cancel()
+	start := time.Now()
+	pick := s.startPick(ctx)
+	judged, err := s.topicScript(text)
+	if err != nil {
+		cancel()
+		select {
+		case <-pick:
+		case <-time.After(pickReap):
+		}
+		return err
+	}
+	done := make(chan *Pick, 1)
+	go func() { done <- s.finishPick(ctx, <-pick, judged) }()
+	select {
+	case s.pick = <-done:
+		return nil
+	case <-ctx.Done():
+	}
+	// 끊긴 갈래는 자식 프로세스를 끝내고 곧 돌아온다. 그래도 오지 않으면 받은 것 없이 버린 기록만 남긴다.
+	select {
+	case s.pick = <-done:
+	case <-time.After(pickReap):
+		s.pick = &Pick{MS: time.Since(start).Milliseconds(), Error: true, Timeout: true, Items: []Picked{}}
 	}
 	return nil
 }
@@ -400,15 +432,15 @@ type pickRun struct {
 
 // startPick 은 목록 만들기와 고르는 호출을 고루틴에서 시작한다. 이 안에서는 s.cands, s.drops, s.got 을 건드리지 않는다.
 // 목록 대상은 지금 방식의 낱말 후보와 같은 자격(대상이고 check 를 통과)인 항목 전체다.
-func (s *sel) startPick() <-chan *pickRun {
+func (s *sel) startPick(ctx context.Context) <-chan *pickRun {
 	ch := make(chan *pickRun, 1)
 	go func() {
-		ch <- s.runPick()
+		ch <- s.runPick(ctx)
 	}()
 	return ch
 }
 
-func (s *sel) runPick() *pickRun {
+func (s *sel) runPick(ctx context.Context) *pickRun {
 	match := func(r *index.Record) string { return s.matchWhen(r, true, "prompt", s.m.Kind) }
 	ids, err := s.ix.IDs()
 	pr := &pickRun{recs: map[string]*index.Record{}}
@@ -438,13 +470,13 @@ func (s *sel) runPick() *pickRun {
 		return nil
 	}
 	pr.listTokens = tokens(judge.PickList(pr.items))
-	pr.out = judge.Pick(s.ctx, s.cfg.Judge, s.m.Text, pr.items)
+	pr.out = judge.Pick(ctx, s.cfg.Judge, s.m.Text, pr.items)
 	return pr
 }
 
 // finishPick 은 고른 항목을 한 건씩 판정해 기록으로 만든다. 지금 방식이 이번 호출에서 판정한 항목은 그 답을 다시 쓴다.
-// 오류는 기록에만 남긴다. s.judges 에는 더하지 않는다.
-func (s *sel) finishPick(pr *pickRun, script map[string]judge.Outcome) *Pick {
+// 오류는 기록에만 남긴다. s.judges 에는 더하지 않는다. ctx 가 끝나 판정이 끊겼으면 고른 항목을 버리고 시간 초과로 남긴다.
+func (s *sel) finishPick(ctx context.Context, pr *pickRun, script map[string]judge.Outcome) *Pick {
 	if pr == nil {
 		return nil
 	}
@@ -478,7 +510,7 @@ func (s *sel) finishPick(pr *pickRun, script map[string]judge.Outcome) *Pick {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			o := judge.AskTimed(s.ctx, s.cfg.Judge, s.m.Text, judge.Item{ID: r.ID, Text: r.Text, About: r.About})
+			o := judge.AskRecord(ctx, s.cfg.Judge, s.m.Text, judge.Item{ID: r.ID, Text: r.Text, About: r.About})
 			it.Inject, it.Error = o.Inject, o.Err != nil
 			for _, c := range o.Calls {
 				it.MS = max(it.MS, c.MS)
@@ -486,6 +518,9 @@ func (s *sel) finishPick(pr *pickRun, script map[string]judge.Outcome) *Pick {
 		}()
 	}
 	wg.Wait()
+	if ctx.Err() != nil && slices.ContainsFunc(p.Items, func(it Picked) bool { return it.Error && !it.Reused }) {
+		p.Error, p.Timeout, p.Items = true, true, []Picked{}
+	}
 	return p
 }
 

@@ -239,3 +239,49 @@ func TestPickSubagentStart(t *testing.T) {
 		t.Errorf("%+v %v", r.Pick, err)
 	}
 }
+
+// 고르기는 제때 끝났지만 고른 항목의 판정이 늦는 경우다. 판정이 끊긴 기록은 버리고 지금 방식의 결과만 돌려준다.
+func TestPickLateJudgeDropped(t *testing.T) {
+	cmd := script(t, `in=$(cat); case "$in" in
+*"[항목 목록]"*) echo '{"inject": ["p-gamma", "p-alpha"]}';;
+*"id: p-alpha"*) echo '{"inject": true, "reason": "맞음"}';;
+*) sleep 30;; esac`)
+	ix, cfg := env(t, pickItems, testCfg)
+	cfg.Judge.Command = cmd
+	cfg.Judge.Candidates = 1
+	cfg.Judge.Pick = config.Pick{Mode: "record", Instruction: "목록에서 고른다", Max: 8}
+	ctx, cancel := context.WithTimeout(context.Background(), pickMargin+2*time.Second)
+	defer cancel()
+	r, err := Select(ctx, ix, cfg, Moment{Kind: "prompt", Text: pickAsk, Today: "2026-11-15"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ctx.Err() != nil {
+		t.Error("시간 상한이 지난 뒤에야 끝남")
+	}
+	wantIDs(t, r, "p-alpha")
+	if p := r.Pick; p == nil || !p.Error || !p.Timeout || p.Listed != 4 || p.Items == nil || len(p.Items) != 0 {
+		t.Errorf("Pick = %+v", p)
+	}
+}
+
+// 지금 방식이 고르기의 마감보다 늦게 끝나도, 이미 받은 답과 다시 쓰는 판정만으로 된 기록은 남긴다.
+func TestPickKeepsFinishedRecordAfterDeadline(t *testing.T) {
+	cmd := script(t, `in=$(cat); case "$in" in
+*"[항목 목록]"*) echo '{"inject": ["p-alpha"]}';;
+*) sleep 1.5; echo '{"inject": true, "reason": "맞음"}';; esac`)
+	ix, cfg := env(t, pickItems, testCfg)
+	cfg.Judge.Command = cmd
+	cfg.Judge.Candidates = 1
+	cfg.Judge.Pick = config.Pick{Mode: "record", Instruction: "목록에서 고른다", Max: 8}
+	ctx, cancel := context.WithTimeout(context.Background(), pickMargin+time.Second)
+	defer cancel()
+	r, err := Select(ctx, ix, cfg, Moment{Kind: "prompt", Text: pickAsk, Today: "2026-11-15"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantIDs(t, r, "p-alpha")
+	if a := pickOf(r, "p-alpha"); a == nil || !a.Reused || !a.Inject {
+		t.Errorf("Pick = %+v", r.Pick)
+	}
+}

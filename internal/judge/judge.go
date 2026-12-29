@@ -8,8 +8,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/hee-develop/heka/internal/config"
@@ -47,6 +49,15 @@ func Ask(ctx context.Context, cfg config.Judge, prompt string, it Item) (inject 
 
 // AskTimed 는 Ask 와 같되 호출마다 걸린 시간과 결과를 함께 돌려준다.
 func AskTimed(ctx context.Context, cfg config.Judge, prompt string, it Item) Outcome {
+	return askTimed(ctx, cfg, prompt, it, false)
+}
+
+// AskRecord 는 AskTimed 와 같되 기록 갈래가 쓴다. ctx 가 끝나면 명령이 띄운 하위 프로세스까지 끝낸다.
+func AskRecord(ctx context.Context, cfg config.Judge, prompt string, it Item) Outcome {
+	return askTimed(ctx, cfg, prompt, it, true)
+}
+
+func askTimed(ctx context.Context, cfg config.Judge, prompt string, it Item, group bool) Outcome {
 	if len(cfg.Command) == 0 {
 		return Outcome{Err: errors.New("판정 명령이 설정돼 있지 않음")}
 	}
@@ -63,7 +74,7 @@ func AskTimed(ctx context.Context, cfg config.Judge, prompt string, it Item) Out
 	for range n {
 		go func() {
 			start := time.Now()
-			ok, why, err := askOnce(ctx, cfg, in)
+			ok, why, err := askOnce(ctx, cfg, in, group)
 			c := Call{Inject: ok && err == nil, MS: ceilMS(time.Since(start)), Error: err != nil, Timeout: errors.Is(err, errTimeout)}
 			ch <- vote{ok, why, err, c}
 		}()
@@ -97,8 +108,8 @@ func ceilMS(d time.Duration) int64 {
 // errTimeout 은 판정 명령이 시간 안에 끝나지 않았다는 오류다.
 var errTimeout = errors.New("판정 명령이 시간 안에 끝나지 않음")
 
-func askOnce(ctx context.Context, cfg config.Judge, in string) (bool, string, error) {
-	out, err := runCommand(ctx, cfg.Command, cfg.Timeout, in)
+func askOnce(ctx context.Context, cfg config.Judge, in string, group bool) (bool, string, error) {
+	out, err := runCommand(ctx, cfg.Command, cfg.Timeout, in, group)
 	if err != nil {
 		return false, "", err
 	}
@@ -107,7 +118,8 @@ func askOnce(ctx context.Context, cfg config.Judge, in string) (bool, string, er
 
 // runCommand 는 명령에 in 을 표준 입력으로 넘기고 표준 출력을 돌려준다.
 // timeout 이 0 보다 크면 그 안에 끝나야 하고, 아니면 errTimeout 을 감싼 오류다.
-func runCommand(ctx context.Context, command []string, timeout time.Duration, in string) (string, error) {
+// group 이면 명령을 따로 묶은 프로세스 그룹으로 띄우고, 끊을 때 그룹 전체를 끝낸다. 명령이 다른 명령을 부르는 래퍼여도 자식이 남지 않는다.
+func runCommand(ctx context.Context, command []string, timeout time.Duration, in string, group bool) (string, error) {
 	if timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, timeout)
@@ -118,6 +130,16 @@ func runCommand(ctx context.Context, command []string, timeout time.Duration, in
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	cmd.WaitDelay = time.Second // 하위 프로세스가 출력 통로를 붙잡아도 기다리지 않는다.
+	if group {
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		cmd.Cancel = func() error {
+			err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			if errors.Is(err, syscall.ESRCH) {
+				return os.ErrProcessDone
+			}
+			return err
+		}
+	}
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {
 			return "", fmt.Errorf("%w: %w", errTimeout, ctx.Err())
@@ -166,6 +188,7 @@ func PickList(items []Item) string {
 
 // Pick 은 판정 명령(cfg.Pick.Command, 비면 cfg.Command)에 항목 목록과 프롬프트를 넘겨 넣을 만한 항목을 고르게 한다.
 // 시간 초과(cfg.Pick.Timeout, 0 이면 cfg.Timeout), 종료 코드가 0 이 아님, 답을 읽지 못함은 오류다.
+// ctx 가 끝나면 명령이 띄운 하위 프로세스까지 끝낸다.
 func Pick(ctx context.Context, cfg config.Judge, prompt string, items []Item) PickOutcome {
 	command := cfg.PickCommand()
 	if len(command) == 0 {
@@ -174,7 +197,7 @@ func Pick(ctx context.Context, cfg config.Judge, prompt string, items []Item) Pi
 	in := fmt.Sprintf("%s\n\n[항목 목록]\n%s\n[사용자 메시지]\n<<<\n%s\n>>>\n\n위 메시지에 답하지 않는다. 목록에서 고른 결과만 JSON 한 줄로 쓴다.\n",
 		strings.TrimRight(cfg.Pick.Instruction, "\n"), PickList(items), prompt)
 	start := time.Now()
-	out, err := runCommand(ctx, command, cfg.PickTimeout(), in)
+	out, err := runCommand(ctx, command, cfg.PickTimeout(), in, true)
 	o := PickOutcome{}
 	if err == nil {
 		known := map[string]bool{}
@@ -228,7 +251,7 @@ func parsePick(s string, known map[string]bool) PickOutcome {
 // RunCommand 는 명령에 in 을 표준 입력으로 넘기고 표준 출력을 돌려준다. 등록 판정처럼 다른 판정 명령 호출이 같은 방식으로 쓴다.
 // timeout 이 0 보다 크면 그 안에 끝나야 하고, 아니면 IsTimeout 이 참인 오류다.
 func RunCommand(ctx context.Context, command []string, timeout time.Duration, in string) (string, error) {
-	return runCommand(ctx, command, timeout, in)
+	return runCommand(ctx, command, timeout, in, false)
 }
 
 // IsTimeout 은 오류가 판정 명령이 시간 안에 끝나지 않아서 난 것인가.

@@ -123,6 +123,9 @@ func whyLine(r ledger.Row) string {
 
 // pickLine 은 모델이 목록에서 고른 기록을 한 마디로 적는다.
 func pickLine(p *ledger.Pick) string {
+	if p.Timeout {
+		return "모델 후보: 늦어서 버림"
+	}
 	if p.Error {
 		return "모델 후보: 오류"
 	}
