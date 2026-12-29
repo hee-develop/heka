@@ -130,6 +130,7 @@ type Config struct {
 	Budgets        map[string]int       `yaml:"budgets"`
 	Judge          Judge                `yaml:"judge"`
 	RegisterJudge  RegisterJudge        `yaml:"register_judge"`
+	SessionJudge   SessionJudge         `yaml:"session_judge"`
 	Review         Review               `yaml:"review"`
 	ToolActions    map[string][]string  `yaml:"tool_actions"`
 	Locations      []Location           `yaml:"locations"`
@@ -251,6 +252,9 @@ func (c *Config) validate() error {
 	rj := &c.RegisterJudge
 	if rj.Timeout < 0 || rj.Candidates < 0 {
 		return fmt.Errorf("register_judge.timeout, register_judge.candidates 는 0 이상이어야 함")
+	}
+	if err := c.SessionJudge.fill(); err != nil {
+		return err
 	}
 	rv := &c.Review
 	if rv.NotifyMin < 0 || rv.NotifyDays < 0 || rv.Sample < 0 || rv.Batch < 0 {

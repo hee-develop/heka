@@ -129,6 +129,7 @@ type Row struct {
 	Shadow     bool            `json:"shadow,omitempty"`         // 그림자 방식으로 돈 줄(아무것도 내보내지 않았다)
 	Pick       *Pick           `json:"pick,omitempty"`           // 모델이 목록에서 후보를 고른 기록
 	RegJudge   *RegisterJudged `json:"register_judge,omitempty"` // 등록 판정(register_judge 줄)의 기록
+	SessJudge  *SessionJudge   `json:"session_judge,omitempty"`  // 세션 판정(session_judge 줄)의 기록
 	Entry      string          `json:"entry,omitempty"`          // review 줄의 검토 항목 id
 	Count      int             `json:"count,omitempty"`          // review_notify 줄의 검토 대기 건수
 }
