@@ -83,7 +83,7 @@ func TestDeliveryMustPrecedeTheWrongAction(t *testing.T) {
 		{"행동을 못 가리킴", "user_correction", "m5", "", "2026-12-01T10:00:30.000Z", ledger.BucketTimeUnknown},
 		{"없는 자리", "user_correction", "m5", "m77", "2026-12-01T10:00:30.000Z", ledger.BucketTimeUnknown},
 		{"사용자의 말을 가리킴", "user_correction", "m5", "m1", "2026-12-01T10:00:30.000Z", ledger.BucketTimeUnknown},
-		{"위반인데 행동이 없음", "rule_violation", "m3", "", "2026-12-01T10:00:30.000Z", ledger.BucketTimeUnknown},
+		{"위반인데 행동이 없음", "rule_violation", "m3", "", "2026-12-01T10:00:30.000Z", ledger.BucketDelivered},
 	} {
 		h := newAuditHome(t, "")
 		h.item("commit-rule", "커밋은 한국어로 쓴다", true)
@@ -279,19 +279,27 @@ func TestItemChangedAfterDeliveryIsMarked(t *testing.T) {
 }
 
 // 이어진 세션은 앞 세션의 메시지를 같은 uuid 로 갖는다. 앞 세션에서 받은 항목은 이어진 세션의 그 메시지에도 전달된 것이다.
+// 함께 가진 사건은 늦게 판정한 세션의 것을 세므로, 받지 않은 세션이 늦게 판정될 때 이어받지 못하면 갈래가 바뀐다.
 func TestSharedMessagesUseBothSessionsLedger(t *testing.T) {
-	h := newAuditHome(t, "")
-	h.item("the-rule", "규칙", false)
-	h.rows(addRow("2026-11-25T00:00:00.000Z", "the-rule"), hookRow("2026-12-01T10:00:00.500Z", "s1", "", "the-rule"), hookRow("2026-12-01T10:05:00.000Z", "s2", ""))
-	base := []string{line("u1", "2026-12-01T10:00:00.000Z", "user", "세션이름 sx"), line("a2", "2026-12-01T10:01:00.000Z", "assistant", text("어김"))}
-	h.session("s1", append(base[:2:2], line("a9", "2026-12-03T10:01:00.000Z", "assistant", text("더")))...)
-	h.session("s2", append(base[:2:2], line("a3", "2026-12-01T10:06:00.000Z", "assistant", text("이어서")))...)
-	h.first("sx", answer(eventJSON("rule_violation", "m2", "m2", "가전달 the-rule", "the-rule"), eventJSON("rule_violation", "m2", "m2", "나없음", "")))
-	h.confirm("가전달", "the-rule")
-	h.confirm("나없음", "")
-	runCmd("judge-sessions")
-	tot := h.total()
-	expect(t, "집계", fmt.Sprint(tot["judged"], tot["incidents"], tot["delivered"], tot["not_delivered"], tot["unregistered"]), "2 2 1 0 1")
+	for name, last := range map[string]string{"받은 세션이 나중": "2026-12-03T10:01:00.000Z", "이어진 세션이 나중": "2026-12-01T10:05:30.000Z"} {
+		h := newAuditHome(t, "")
+		h.item("the-rule", "규칙", false)
+		h.rows(addRow("2026-11-25T00:00:00.000Z", "the-rule"), hookRow("2026-12-01T10:00:00.500Z", "s1", "", "the-rule"), hookRow("2026-12-01T10:05:00.000Z", "s2", ""))
+		base := []string{line("u1", "2026-12-01T10:00:00.000Z", "user", "세션이름 sx"), line("a2", "2026-12-01T10:01:00.000Z", "assistant", text("어김"))}
+		h.session("s1", append(base[:2:2], line("a9", last, "assistant", text("더")))...)
+		h.session("s2", append(base[:2:2], line("a3", "2026-12-01T10:06:00.000Z", "assistant", text("이어서")))...)
+		h.first("sx", answer(eventJSON("rule_violation", "m2", "m2", "가전달 the-rule", "the-rule"), eventJSON("rule_violation", "m2", "m2", "나없음", "")))
+		h.confirm("가전달", "the-rule")
+		h.confirm("나없음", "")
+		runCmd("judge-sessions")
+		tot := h.total()
+		expect(t, name, fmt.Sprint(tot["judged"], tot["incidents"], tot["delivered"], tot["not_delivered"], tot["unregistered"]), "2 2 1 0 1")
+		for _, j := range h.judged() {
+			if b := j.Events[0].Bucket; b != ledger.BucketDelivered {
+				t.Errorf("%s: %s 의 갈래 = %s", name, j.Session, b)
+			}
+		}
+	}
 }
 
 func TestFailureAfterSuccessIsNotPending(t *testing.T) {
@@ -334,4 +342,41 @@ func TestPeriodsUseLocalDaysWithActivity(t *testing.T) {
 	if _, out, _ := runCmd("incidents"); !strings.Contains(out, "KST") {
 		t.Errorf("머리에 시간대가 없다: %s", out)
 	}
+}
+
+// 위반은 드러난 자리가 곧 잘못한 행동이다. 1차가 행동 칸을 비워도 갈래를 정할 수 있다.
+func TestViolationWithoutActionUsesItsPlace(t *testing.T) {
+	h := correctionHome(t, "")
+	h.item("the-rule", "규칙", false)
+	h.rows(hookRow("2026-12-01T10:00:00.600Z", "s1", "", "the-rule"))
+	h.first("s1", answer(eventJSON("rule_violation", "m2", "", "가전달", "the-rule"), eventJSON("user_correction", "m3", "", "나전달", "the-rule")))
+	h.confirm("가전달", "the-rule")
+	h.confirm("나전달", "the-rule")
+	runCmd("judge-sessions")
+	ev := h.events()
+	expect(t, "위반", fmt.Sprint(ev[0]["bucket"], " ", ev[0]["action"]), ledger.BucketDelivered+" a2")
+	expect(t, "교정", ev[1]["bucket"], ledger.BucketTimeUnknown)
+}
+
+func TestReportCountsMissedDeliveriesAndUnmergedPairs(t *testing.T) {
+	// 1차가 보고도 "없음"이라 한 전달된 항목을 2차가 골랐다. 갈래는 불일치 그대로다.
+	h := correctionHome(t, "")
+	h.item("the-rule", "규칙", false)
+	h.rows(hookRow("2026-12-01T10:00:00.600Z", "s1", "", "the-rule"))
+	h.first("s1", answer(eventJSON("user_correction", "m3", "m2", "가전달", "")))
+	h.confirm("가전달", "the-rule")
+	runCmd("judge-sessions")
+	tot := h.total()
+	expect(t, "놓친 전달", fmt.Sprint(tot["disputed"], tot["disputed_first_missed"], tot["incidents"]), "1 1 0")
+
+	// 같은 행동의 교정에 항목이 없어 위반과 합쳐지지 않는다.
+	h = correctionHome(t, "")
+	h.item("the-rule", "규칙", false)
+	h.rows(hookRow("2026-12-01T10:00:00.600Z", "s1", "", "the-rule"))
+	h.first("s1", answer(eventJSON("rule_violation", "m2", "m2", "가전달", "the-rule"), eventJSON("user_correction", "m3", "m2", "나없음", "")))
+	h.confirm("가전달", "the-rule")
+	h.confirm("나없음", "")
+	runCmd("judge-sessions")
+	tot = h.total()
+	expect(t, "함께 있는 수", fmt.Sprint(tot["incidents"], tot["same_action_unmerged"]), "2 1")
 }

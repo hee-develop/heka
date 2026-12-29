@@ -96,6 +96,25 @@ func TestAggregateKeepsLaterJudgedSession(t *testing.T) {
 	}
 }
 
+// 불일치는 확인되지 않은 것이라, 늦게 판정한 세션의 것이라도 다른 세션의 확인된 사건을 가리지 않는다.
+func TestDisputedDoesNotHideConfirmedIncident(t *testing.T) {
+	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	mk := func(judged int, bucket string) *Session {
+		return &Session{Start: at, End: at, JudgedAt: at.Add(time.Duration(judged) * time.Hour), days: testDays, Judged: &ledger.SessionJudge{Version: 1,
+			Events: []ledger.JudgedEvent{{UUID: "u", Action: "a", TS: formatTS(at), Kind: ledger.KindUserCorrection, Bucket: bucket}}}}
+	}
+	for _, c := range []struct{ early, late, want string }{
+		{ledger.BucketDelivered, ledger.BucketDisputed, "1 0"},
+		{ledger.BucketDisputed, ledger.BucketDelivered, "1 0"},
+		{ledger.BucketDisputed, ledger.BucketDisputed, "0 1"}, // 둘 다 불일치면 한 번만 센다
+	} {
+		r := Aggregate(Scanned{Range: Range{Loc: time.UTC}, Sessions: []*Session{mk(1, c.early), mk(2, c.late)}}, Options{Version: 1})
+		if got := fmt.Sprint(r.Total.Incidents, r.Total.Disputed); got != c.want {
+			t.Errorf("%s 뒤 %s: %s, 기대 %s", c.early, c.late, got, c.want)
+		}
+	}
+}
+
 func TestDisputedRateWarns(t *testing.T) {
 	mk := func(disputed int) Report {
 		j := &ledger.SessionJudge{Version: 1}

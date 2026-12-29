@@ -2,6 +2,7 @@ package audit
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -60,12 +61,14 @@ type Bucket struct {
 	TimeUnknown  int      `json:"time_unknown"`
 	NoAction     int      `json:"time_unknown_no_action"` // time_unknown 가운데 잘못한 행동을 가리키지 못한 것
 	Disputed     int      `json:"disputed"`
-	DisputedRate int      `json:"disputed_percent"` // 찾은 것(사건과 불일치) 가운데 불일치
-	Incidents    int      `json:"incidents"`        // 세 갈래와 기준 모름의 합. 불일치는 넣지 않는다
+	FirstMissed  int      `json:"disputed_first_missed"` // disputed 가운데 1차가 놓친 전달된 항목을 2차가 고른 것
+	DisputedRate int      `json:"disputed_percent"`      // 찾은 것(사건과 불일치) 가운데 불일치
+	Incidents    int      `json:"incidents"`             // 세 갈래와 기준 모름의 합. 불일치는 넣지 않는다
 	PerSession   float64  `json:"incidents_per_session"`
-	Corrections  int      `json:"user_corrections"` // incidents 가운데 사용자 교정
-	Violations   int      `json:"rule_violations"`  // incidents 가운데 알려진 규칙 위반
-	Both         int      `json:"also_violation"`   // 사용자 교정 가운데 위반으로도 잡힌 것
+	Corrections  int      `json:"user_corrections"`     // incidents 가운데 사용자 교정
+	Violations   int      `json:"rule_violations"`      // incidents 가운데 알려진 규칙 위반
+	Both         int      `json:"also_violation"`       // 사용자 교정 가운데 위반으로도 잡힌 것
+	Unmerged     int      `json:"same_action_unmerged"` // 교정과 위반이 함께 남은 행동의 수. 한쪽에 항목이 없어 합치지 못한 것이라, 같은 잘못이 두 건일 수 있다
 	Items        Verdicts `json:"items"`
 }
 
@@ -93,6 +96,9 @@ func (b *Bucket) event(e ledger.JudgedEvent) {
 		}
 	default:
 		b.Disputed++
+		if e.Why == ledger.WhyFirstMissed {
+			b.FirstMissed++
+		}
 		return
 	}
 	b.Incidents++
@@ -164,14 +170,18 @@ type span struct {
 }
 
 // owners 는 메시지마다 어느 세션의 사건을 셀지 정한다. 이어진 세션은 앞의 메시지를 함께 가지므로 같은 잘못이 두 번 판정된다.
-// 더 늦게 판정한 세션이 더 많은 원장을 보았으므로 그쪽의 것을 남긴다.
+// 더 늦게 판정한 세션이 더 많은 원장을 보았으므로 그쪽의 것을 남긴다. 다만 불일치는 확인된 사건이 어느 세션에도 없는 메시지에서만 임자를 정한다.
 func owners(sessions []*Session) map[string]*Session {
-	m := map[string]*Session{}
+	confirmed, disputed := map[string]*Session{}, map[string]*Session{}
 	for _, s := range sessions {
 		if s.Judged == nil {
 			continue
 		}
 		for _, e := range s.Judged.Events {
+			m := confirmed
+			if e.Bucket == ledger.BucketDisputed {
+				m = disputed
+			}
 			for _, u := range []string{e.UUID, e.Action} {
 				if o := m[u]; u != "" && (o == nil || !s.JudgedAt.Before(o.JudgedAt)) {
 					m[u] = s
@@ -179,7 +189,35 @@ func owners(sessions []*Session) map[string]*Session {
 			}
 		}
 	}
-	return m
+	maps.Copy(disputed, confirmed)
+	return disputed
+}
+
+// unmerged 는 교정과 위반이 따로 남은 행동마다 그 시각을 돌려준다. 항목까지 같으면 이미 하나로 합쳐졌고, 둘 다 항목이 있으면 다른 잘못이다.
+func unmerged(events []ledger.JudgedEvent) (at []string) {
+	type kinds struct{ correction, violation, bare bool }
+	seen := map[string]*kinds{}
+	var order []ledger.JudgedEvent
+	for _, e := range events {
+		if e.Action == "" || e.Bucket == ledger.BucketDisputed {
+			continue
+		}
+		k := seen[e.Action]
+		if k == nil {
+			k = &kinds{}
+			seen[e.Action] = k
+			order = append(order, e)
+		}
+		k.correction = k.correction || e.Kind == ledger.KindUserCorrection
+		k.violation = k.violation || e.Kind == ledger.KindRuleViolation
+		k.bare = k.bare || e.Item == ""
+	}
+	for _, e := range order {
+		if k := seen[e.Action]; k.correction && k.violation && k.bare {
+			at = append(at, e.TS)
+		}
+	}
+	return at
 }
 
 func median(ns []int) int {
@@ -214,6 +252,18 @@ func Aggregate(sc Scanned, o Options) Report {
 	}
 	all := slices.Concat(total, periods, halves)
 	owner := owners(sc.Sessions)
+	// on 은 그 시각이 드는 기간마다 센다. 시각을 모르면 세션이 끝난 시각으로 본다.
+	on := func(ts string, s *Session, count func(*Bucket)) {
+		d := sc.Range.day(s.End)
+		if t := parseTS(ts); !t.IsZero() {
+			d = sc.Range.day(t)
+		}
+		for _, p := range all {
+			if sc.Range.has(d) && p.rg.has(d) {
+				count(&p.b)
+			}
+		}
+	}
 	var judgedChars []int
 	items := map[string]*ItemCount{}
 	for _, s := range sc.Sessions {
@@ -243,6 +293,7 @@ func Aggregate(sc Scanned, o Options) Report {
 		}
 		r.Versions[s.Judged.Version]++
 		judgedChars = append(judgedChars, s.Judged.Chars)
+		var mine []ledger.JudgedEvent
 		for _, e := range s.Judged.Events {
 			if o := owner[e.UUID]; o != nil && o != s {
 				continue
@@ -250,15 +301,11 @@ func Aggregate(sc Scanned, o Options) Report {
 			if o := owner[e.Action]; o != nil && o != s {
 				continue
 			}
-			d := sc.Range.day(s.End)
-			if t := parseTS(e.TS); !t.IsZero() {
-				d = sc.Range.day(t)
-			}
-			for _, p := range all {
-				if sc.Range.has(d) && p.rg.has(d) {
-					p.b.event(e)
-				}
-			}
+			mine = append(mine, e)
+			on(e.TS, s, func(b *Bucket) { b.event(e) })
+		}
+		for _, ts := range unmerged(mine) {
+			on(ts, s, func(b *Bucket) { b.Unmerged++ })
 		}
 		for _, it := range s.Judged.Items {
 			d := sc.Range.day(s.End)
@@ -383,7 +430,8 @@ func (r Report) Text() string {
 	t := r.Total
 	fmt.Fprintf(&b, "- 세션: 대상 %d, 판정 %d (커버리지 %d%%), 읽기 실패 %d, 마지막 시도 실패 %d, 다시 판정할 것 %d\n", t.Targets, t.Judged, t.Coverage, t.Unreadable, t.Failed, r.Stale)
 	fmt.Fprintf(&b, "- 사건: %d (세션당 %.2f). 사용자 교정 %d(그중 위반으로도 잡힘 %d), 알려진 규칙 위반 %d\n", t.Incidents, t.PerSession, t.Corrections, t.Both, t.Violations)
-	fmt.Fprintf(&b, "- 불일치: %d (찾은 것의 %d%%). 사건 수에 넣지 않았다\n", t.Disputed, t.DisputedRate)
+	fmt.Fprintf(&b, "- 한 행동에 교정과 위반이 따로 남은 것: %d. 한쪽에 항목이 없어 합치지 못했고, 같은 잘못이 두 건으로 세였을 수 있다\n", t.Unmerged)
+	fmt.Fprintf(&b, "- 불일치: %d (찾은 것의 %d%%). 사건 수에 넣지 않았다. 그중 1차가 놓친 전달된 항목을 2차가 고른 것 %d\n", t.Disputed, t.DisputedRate, t.FirstMissed)
 	fmt.Fprintf(&b, "- 전달됐는데 위반 %d 가운데 전달 뒤 항목이 바뀐 것: %d\n", t.Delivered, t.Changed)
 	fmt.Fprintf(&b, "- 미등록 %d: 후보가 없던 것 %d, 후보가 모두 아니라고 한 것 %d, 행동 뒤에 등록된 것 %d. 검색이 찾지 못한 항목이 섞일 수 있다\n",
 		t.Unregistered, t.NoCandidate, t.NoneMatched, t.Unregistered-t.NoCandidate-t.NoneMatched)

@@ -18,6 +18,7 @@ const (
 	WhyNoRegistration  = "no_registration"  // 기준 모름: 항목의 등록 시각을 알 수 없음
 	WhyNoCandidate     = "no_candidate"     // 미등록: 견줄 후보가 하나도 없었음
 	WhyNoneMatched     = "none_matched"     // 미등록: 후보가 있었으나 모두 아니라고 함
+	WhyFirstMissed     = "first_missed"     // 불일치: 1차가 보고도 "없음"이라 한 전달된 항목을 2차가 고름
 	WhyRegisteredLater = "registered_later" // 미등록: 다루는 항목이 그 행동 뒤에 등록됨
 )
 

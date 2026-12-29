@@ -219,7 +219,11 @@ func (j *Judge) judge(ctx context.Context, s *Session, sj *ledger.SessionJudge, 
 				continue // 글자까지 같은 답이다
 			}
 			done[fe] = true
-			act := place(fe.Action, entries)
+			wrong := fe.Action
+			if trimmed(wrong) == "" && fe.Kind == ledger.KindRuleViolation {
+				wrong = fe.Ref // 위반은 드러난 자리가 곧 잘못한 행동이다
+			}
+			act := place(wrong, entries)
 			if act > at || (act >= 0 && entries[act].Kind == claudecode.EntryUser) {
 				act = -1 // 드러난 뒤의 것이나 사용자의 말은 잘못한 행동일 수 없다
 			}
@@ -307,6 +311,9 @@ func (j *Judge) confirm(ctx context.Context, s *Session, sj *ledger.SessionJudge
 	agree := a.Item == fe.Item || (fe.Item == "" && !saw[a.Item])
 	if !*a.Real || !offered || !agree {
 		e.Bucket = ledger.BucketDisputed
+		if *a.Real && offered && fe.Item == "" {
+			e.Why = ledger.WhyFirstMissed
+		}
 		return "", nil
 	}
 	e.Item = a.Item
