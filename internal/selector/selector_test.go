@@ -527,3 +527,39 @@ func TestGatherThenFit(t *testing.T) {
 		t.Errorf("Select 와 같아야 함: %+v vs %+v", gk, want.Injections)
 	}
 }
+
+// 판정을 통과한 참고 항목이 상한을 넘으면 후보로 들어온 순서가 아니라 낱말 점수로 남긴다.
+func TestTopicMaxKeepsHighestScore(t *testing.T) {
+	items := map[string]string{
+		"a1": u + "text: 첫째 안내.\nabout: [배포]\nscope: [personal]",
+		"a2": u + "text: 둘째 안내.\nabout: [배포]\nscope: [personal]",
+		"a3": u + "text: 셋째 안내.\nabout: [배포]\nscope: [personal]",
+		"zz": u + "text: 야간 배포 승인 절차는 당번에게 묻는다.\nabout: [당번]\nscope: [personal]",
+	}
+	ix, cfg := env(t, items, testCfg)
+	cfg.Judge.Command = script(t, yes)
+	r := sel1(t, ix, cfg, Moment{Kind: "prompt", Text: "야간 배포 승인 절차"})
+	// a1, a2, a3 은 점수가 같아 id 순이다.
+	wantIDs(t, r, "zz", "a1", "a2")
+	if d := dropOf(r, "a3"); d == nil || d.Stage != "예산" || d.Reason != "참고 항목은 한 번에 최대 3건" {
+		t.Errorf("a3 의 탈락 = %v", d)
+	}
+	if !strings.Contains(r.Injections[1].Why, `주제어 "배포"`) {
+		t.Errorf("Why = %q", r.Injections[1].Why)
+	}
+}
+
+// 주제어로 들어온 후보도 같은 점수로 견준다. 통과하지 못한 후보는 자리를 차지하지 않는다.
+func TestTopicOrderComparesAboutByScore(t *testing.T) {
+	items := map[string]string{
+		"b1": u + "text: 짧은 안내.\nabout: [배포]\nscope: [personal]",
+		"b2": u + "text: 야간 배포 승인 안내.\nabout: [배포]\nscope: [personal]",
+		"b3": u + "text: 야간 배포 안내.\nabout: [배포]\nscope: [personal]",
+		"b4": u + "text: 야간 배포 승인 절차 안내.\nabout: [배포]\nscope: [personal]",
+	}
+	ix, cfg := env(t, items, testCfg)
+	cfg.Judge.Command = script(t, `in=$(cat); case "$in" in *"id: b2"*) echo '{"inject": false, "reason": "아님"}';; *) echo '{"inject": true, "reason": "맞음"}';; esac`)
+	r := sel1(t, ix, cfg, Moment{Kind: "prompt", Text: "야간 배포 승인 절차"})
+	wantIDs(t, r, "b4", "b3", "b1")
+	wantDrop(t, r, "b2", "판정")
+}

@@ -3,6 +3,7 @@
 package selector
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -399,7 +400,7 @@ func (s *sel) topicScript(text string) (map[string]judge.Outcome, error) {
 		}()
 	}
 	wg.Wait()
-	kept := 0
+	var passed []*cand
 	judged := make(map[string]judge.Outcome, len(cands))
 	for i, c := range cands {
 		judged[c.r.ID] = ans[i]
@@ -411,13 +412,25 @@ func (s *sel) topicScript(text string) (map[string]judge.Outcome, error) {
 			s.drop(c.r.ID, "판정", "판정 오류: "+a.Err.Error())
 		case !a.Inject:
 			s.drop(c.r.ID, "판정", "넣지 않음: "+a.Reason)
-		case kept >= topicMax:
-			s.drop(c.r.ID, "예산", fmt.Sprintf("참고 항목은 한 번에 최대 %d건", topicMax))
 		default:
-			kept++
 			c.why += ", 판정: " + a.Reason
-			s.cands = append(s.cands, c)
+			passed = append(passed, c)
 		}
+	}
+	// 통과한 후보는 어느 길로 들어왔든 낱말 점수가 높은 순으로 남긴다. 점수가 없으면 0 이고, 같으면 id 순이다.
+	scores := make(map[string]float64, len(ranked))
+	for _, sc := range ranked {
+		scores[sc.ID] = sc.Score
+	}
+	slices.SortFunc(passed, func(a, b *cand) int {
+		return cmp.Or(cmp.Compare(scores[b.r.ID], scores[a.r.ID]), cmp.Compare(a.r.ID, b.r.ID))
+	})
+	for i, c := range passed {
+		if i >= topicMax {
+			s.drop(c.r.ID, "예산", fmt.Sprintf("참고 항목은 한 번에 최대 %d건", topicMax))
+			continue
+		}
+		s.cands = append(s.cands, c)
 	}
 	return judged, nil
 }

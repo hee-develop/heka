@@ -198,7 +198,8 @@ func (x *Index) Lexical(s string, k int) ([]Scored, error) {
 	}
 	var total float64
 	sum := map[string]float64{}
-	for g := range grams {
+	// 더하는 순서가 달라지면 소수 끝자리가 달라져 같은 질의의 순위가 실행마다 바뀔 수 있어 순서를 고정한다.
+	for _, g := range slices.Sorted(maps.Keys(grams)) {
 		var df int
 		if err := x.db.QueryRow(`SELECT df FROM lex_df WHERE gram=?`, g).Scan(&df); err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return nil, err
