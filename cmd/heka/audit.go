@@ -145,7 +145,7 @@ func runJudgeSessions(args []string, stdout, stderr io.Writer) int {
 			}
 		}
 		for i, s := range todo {
-			p := s.Plan(cfg.SessionJudge.Instruction, items, cfg.SessionJudge.ChunkChars)
+			p := s.Plan(cfg, items)
 			d.Sessions = append(d.Sessions, p)
 			d.RecordChars += p.RecordChars
 			d.InputChars += p.InputChars

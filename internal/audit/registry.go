@@ -4,6 +4,7 @@ import (
 	"context"
 	"os/exec"
 	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -64,6 +65,7 @@ func earliest(m map[string]time.Time, id string, t time.Time) {
 type delivery struct {
 	at         time.Time
 	hash, text string
+	lookup     bool // 훅이 넣은 것이 아니라 에이전트가 조회로 봄
 }
 
 // lastBefore 는 t 보다 엄격히 앞선 전달 가운데 마지막 것이다.
@@ -74,6 +76,11 @@ func lastBefore(ds []delivery, t time.Time) (last delivery, ok bool) {
 		}
 	}
 	return last, ok
+}
+
+// lookupOnly 는 t 보다 앞선 전달이 모두 조회인가다.
+func lookupOnly(ds []delivery, t time.Time) bool {
+	return !slices.ContainsFunc(ds, func(d delivery) bool { return !d.lookup && d.at.Before(t) })
 }
 
 // changed 는 전달한 뒤에 항목이 바뀌었는가다. 견줄 것이 없으면 거짓이다.

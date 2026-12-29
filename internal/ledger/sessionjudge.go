@@ -48,6 +48,7 @@ type JudgedEvent struct {
 	Why           string `json:"why,omitempty"`
 	Item          string `json:"item,omitempty"`           // 사건을 다루는 항목. 없으면 비고, 답이 갈린 사건에는 적지 않는다
 	AlsoViolation bool   `json:"also_violation,omitempty"` // 교정인데 위반으로도 잡힘
+	LookupOnly    bool   `json:"lookup_only,omitempty"`    // 전달됐는데 위반인데, 훅이 넣은 적 없이 에이전트가 조회로만 봄
 	ItemChanged   bool   `json:"item_changed,omitempty"`   // 전달한 뒤에 항목 파일이 바뀜. 전달한 글이 지금 글과 다를 수 있다
 }
 

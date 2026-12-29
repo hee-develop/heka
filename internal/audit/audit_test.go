@@ -167,7 +167,7 @@ func TestExampleConfigMatchesDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := c.SessionJudge
-	if len(s.Command) != 0 || strings.TrimSpace(s.Instruction) != config.DefaultSessionJudgeInstruction ||
+	if len(s.Command) != 0 || s.Version != config.DefaultSessionJudgeVersion || strings.TrimSpace(s.Instruction) != config.DefaultSessionJudgeInstruction ||
 		strings.TrimSpace(s.ConfirmInstruction) != config.DefaultSessionJudgeConfirmInstruction {
 		t.Error("예시와 기본값이 다르다")
 	}

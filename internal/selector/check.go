@@ -3,7 +3,6 @@ package selector
 import (
 	"context"
 	"encoding/json"
-	"path"
 	"slices"
 	"strings"
 
@@ -83,10 +82,5 @@ func StopChecks(ix *index.Index, cfg *config.Config, m Moment) ([]Checkable, err
 }
 
 func stopWhenOK(r *index.Record, m Moment) bool {
-	if vs := r.When["repo"]; len(vs) > 0 {
-		if m.Repo == "" || !slices.ContainsFunc(vs, func(v string) bool { ok, _ := path.Match(v, m.Repo); return ok }) {
-			return false
-		}
-	}
-	return agentOK(r, m.Agent)
+	return repoOK(r, m.Repo) && agentOK(r, m.Agent)
 }

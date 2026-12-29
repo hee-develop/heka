@@ -54,7 +54,8 @@ type Bucket struct {
 	Coverage     int      `json:"coverage_percent"`
 	Failed       int      `json:"failed"` // 마지막 시도가 실패해 다시 해야 하는 세션
 	Delivered    int      `json:"delivered"`
-	Changed      int      `json:"delivered_changed"` // delivered 가운데 전달한 뒤에 항목 파일이 바뀐 것
+	Changed      int      `json:"delivered_changed"`     // delivered 가운데 전달한 뒤에 항목 파일이 바뀐 것
+	LookupOnly   int      `json:"delivered_lookup_only"` // delivered 가운데 훅이 넣은 적 없이 조회로만 본 것
 	NotDelivered int      `json:"not_delivered"`
 	Unregistered int      `json:"unregistered"`
 	NoCandidate  int      `json:"unregistered_no_candidate"` // unregistered 가운데 견줄 후보가 하나도 없던 것
@@ -79,6 +80,9 @@ func (b *Bucket) event(e ledger.JudgedEvent) {
 		b.Delivered++
 		if e.ItemChanged {
 			b.Changed++
+		}
+		if e.LookupOnly {
+			b.LookupOnly++
 		}
 	case ledger.BucketNotDelivered:
 		b.NotDelivered++
@@ -437,6 +441,7 @@ func (r Report) Text() string {
 	fmt.Fprintf(&b, "- 한 행동에 교정과 위반이 따로 남은 것: %d. 한쪽에 항목이 없어 합치지 못했고, 같은 잘못이 두 건으로 세였을 수 있다\n", t.Unmerged)
 	fmt.Fprintf(&b, "- 불일치: %d (찾은 것의 %d%%). 사건 수에 넣지 않았다. 그중 1차가 놓친 전달된 항목을 2차가 고른 것 %d\n", t.Disputed, t.DisputedRate, t.FirstMissed)
 	fmt.Fprintf(&b, "- 전달됐는데 위반 %d 가운데 전달 뒤 항목이 바뀐 것: %d\n", t.Delivered, t.Changed)
+	fmt.Fprintf(&b, "- 전달됐는데 위반 %d 가운데 훅이 넣은 적 없이 조회로만 본 것: %d\n", t.Delivered, t.LookupOnly)
 	fmt.Fprintf(&b, "- 미등록 %d: 후보가 없던 것 %d, 후보가 모두 아니라고 한 것 %d, 행동 뒤에 등록된 것 %d. 검색이 찾지 못한 항목이 섞일 수 있다\n",
 		t.Unregistered, t.NoCandidate, t.NoneMatched, t.Unregistered-t.NoCandidate-t.NoneMatched)
 	fmt.Fprintf(&b, "- 기준 모름 %d: 잘못한 행동을 가리키지 못함 %d, 등록 시각을 모름 %d\n", t.TimeUnknown, t.NoAction, t.TimeUnknown-t.NoAction)

@@ -1,0 +1,146 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/hee-develop/heka/internal/ledger"
+)
+
+// itemWith 는 항목 파일의 칸을 바꿔 쓴다. extra 는 머리에 더할 줄이다.
+func (h auditHome) itemWith(id, scope, extra string) {
+	h.item(id, id+" 의 주입문", false)
+	p := filepath.Join(h.home, "items", id+".md")
+	b, _ := os.ReadFile(p)
+	h.write(p, strings.NewReplacer("scope: [personal]", "scope: ["+scope+"]", "source: user", extra+"source: user").Replace(string(b)))
+}
+
+const alphaRepo = "locations:\n  - path: /alpha\n    scopes: [team-a]\n"
+
+// lookedUp 은 저장소 alpha 에서 연 세션이 m2 에서 항목들을 조회해 받고 m3 에서 잘못하는 세션 s1 이다.
+func lookedUp(t *testing.T, ids ...string) auditHome {
+	h := newAuditHome(t, alphaRepo)
+	h.rows(hookRow("2026-12-01T10:00:00.500Z", "s1", ""))
+	var found []string
+	for _, id := range ids {
+		found = append(found, "["+id+"] "+id+" 의 주입문")
+	}
+	var ls []string
+	for _, l := range []string{line("u1", "2026-12-01T10:00:00.000Z", "user", "세션이름 s1"),
+		line("a2", "2026-12-01T10:01:00.000Z", "assistant", use("t1", "mcp__heka__heka_find", map[string]any{"query": "규칙"})),
+		line("r2", "2026-12-01T10:01:01.000Z", "user", []map[string]any{{"type": "tool_result", "tool_use_id": "t1", "content": text(strings.Join(found, "\n"))}}),
+		line("a3", "2026-12-01T10:02:00.000Z", "assistant", text("잘못한 일"))} {
+		ls = append(ls, at(l, "/alpha/sub"))
+	}
+	h.session("s1", ls...)
+	return h
+}
+
+// 조회 결과로 보였어도 그 세션에 걸리지 않는 항목은 사건을 다루는 항목이 아니다. 걸리는지는 훅과 같은 규칙으로 본다.
+func TestItemsThatDoNotApplyAreNotMatched(t *testing.T) {
+	for _, c := range []struct{ name, scope, extra, want string }{
+		{"다른 저장소", "personal", "when:\n  repo: [beta]\n", ledger.BucketDisputed},
+		{"다른 에이전트", "personal", "when:\n  agent: [reviewer]\n", ledger.BucketDisputed},
+		{"다른 범위", "team-b", "", ledger.BucketDisputed},
+		{"이 저장소", "personal", "when:\n  repo: [alp*]\n", ledger.BucketDelivered},
+		{"본체", "personal", "when:\n  agent: [main]\n", ledger.BucketDelivered},
+		{"이 범위", "team-a", "", ledger.BucketDelivered},
+		// 동작과 경로는 그때의 값을 알 수 없어 판단하지 않고 글로만 보인다.
+		{"동작 조건", "personal", "when:\n  action: [commit]\n  path: [\"docs/*\"]\n", ledger.BucketDelivered},
+	} {
+		h := lookedUp(t, "the-rule")
+		h.itemWith("the-rule", c.scope, c.extra)
+		h.first("s1", answer(eventJSON("rule_violation", "m3", "m3", "가전달 the-rule", "the-rule")))
+		h.confirm("가전달", "the-rule")
+		if code, _, errb := runCmd("judge-sessions"); code != 0 {
+			t.Fatal(c.name, errb)
+		}
+		expect(t, c.name, h.events()[0]["bucket"], c.want)
+		for n := 1; n <= 2; n++ {
+			expect(t, c.name+" 입력 "+itoa(n), strings.Contains(h.input(n), "- id: the-rule\n"), fmt.Sprint(c.want == ledger.BucketDelivered))
+			if c.name == "동작 조건" && !strings.Contains(h.input(n), "조건: 동작 commit, 경로 docs/*") {
+				t.Errorf("입력 %d 에 조건이 없다:\n%s", n, h.input(n))
+			}
+		}
+	}
+	// 1차가 그런 항목을 골라도 없는 것으로 보고, 2차도 없다고 하면 미등록이다.
+	h := lookedUp(t, "the-rule")
+	h.itemWith("the-rule", "personal", "when:\n  repo: [beta]\n")
+	h.first("s1", answer(eventJSON("rule_violation", "m3", "m3", "가전달", "the-rule")))
+	h.confirm("가전달", "")
+	runCmd("judge-sessions")
+	expect(t, "없는 것으로 봄", h.events()[0]["bucket"], ledger.BucketUnregistered)
+}
+
+// 저장소를 옮겨 다닌 세션에서는 잘못한 행동을 한 폴더로 본다.
+func TestConditionsFollowTheFolderOfTheAction(t *testing.T) {
+	h := newAuditHome(t, "locations:\n  - path: /alpha\n  - path: /beta\n")
+	h.itemWith("the-rule", "personal", "when:\n  repo: [beta]\n")
+	h.rows(hookRow("2026-12-01T10:00:00.500Z", "s1", "", "the-rule"))
+	h.session("s1", at(line("u1", "2026-12-01T10:00:00.000Z", "user", "세션이름 s1"), "/alpha"), at(line("a2", "2026-12-01T10:01:00.000Z", "assistant", text("했음")), "/alpha"),
+		at(line("a3", "2026-12-01T10:02:00.000Z", "assistant", text("또")), "/beta"))
+	h.first("s1", answer(eventJSON("rule_violation", "m2", "m2", "가하나", "the-rule"), eventJSON("rule_violation", "m3", "m3", "나둘", "the-rule")))
+	h.confirm("가하나", "")
+	h.confirm("나둘", "the-rule")
+	runCmd("judge-sessions")
+	ev := h.events()
+	expect(t, "갈래", fmt.Sprint(ev[0]["bucket"], " ", ev[1]["bucket"]), ledger.BucketUnregistered+" "+ledger.BucketDelivered)
+}
+
+func TestLookedUpDeliveriesAreCountedApart(t *testing.T) {
+	for _, hooked := range []bool{false, true} {
+		h := lookedUp(t, "the-rule")
+		h.itemWith("the-rule", "personal", "")
+		want := "1 1"
+		if hooked { // 훅도 넣어 주었으면 조회로만 본 것이 아니다
+			h.rows(hookRow("2026-12-01T10:00:00.600Z", "s1", "", "the-rule"))
+			want = "1 0"
+		}
+		h.first("s1", answer(eventJSON("rule_violation", "m3", "m3", "가전달", "the-rule")))
+		h.confirm("가전달", "the-rule")
+		_, out, _ := runCmd("judge-sessions")
+		tot := h.total()
+		expect(t, fmt.Sprint("훅 ", hooked), fmt.Sprint(tot["delivered"], tot["delivered_lookup_only"]), want)
+		if !strings.Contains(out, "조회로만 본 것: "+want[2:]) {
+			t.Error(out)
+		}
+	}
+}
+
+// 행동 뒤에 등록된 항목은 그때 있던 항목을 밀어내지 않는다.
+func TestLaterItemsDoNotDisplaceEarlierOnes(t *testing.T) {
+	home := func(firstItem, confirm string) auditHome {
+		h := correctionHome(t, "")
+		h.item("then-rule", "그때 있던 규칙", false)
+		h.item("later-rule", "나중에 등록한 규칙", false)
+		h.rows(hookRow("2026-12-01T10:00:00.600Z", "s1", "", "then-rule"), addRow("2026-11-25T00:00:00.000Z", "then-rule"),
+			addRow("2026-12-02T00:00:00.000Z", "later-rule"))
+		h.first("s1", answer(eventJSON("user_correction", "m3", "m2", "가전달 later-rule", firstItem)))
+		h.write(filepath.Join(h.fake, "confirm", "가전달"), confirm)
+		return h
+	}
+	// 후보를 한 목록으로 받으면 더 꼭 맞는 나중 항목을 고르고, 나눠 받으면 둘 다 답하는 판정 명령이다.
+	h := home("then-rule", `{"real":true,"item":"then-rule","later_item":"later-rule"}`)
+	h.write(filepath.Join(h.fake, "judge"), strings.Replace(fakeJudge, "for f in", `case "$k $in" in confirm*"[나중에 등록된 항목]"*) ;; confirm*) echo '{"real":true,"item":"later-rule"}'; exit 0;; esac
+for f in`, 1))
+	runCmd("judge-sessions")
+	expect(t, "그때 있던 항목", fmt.Sprint(h.events()[0]["bucket"], " ", h.events()[0]["item"]), "delivered then-rule")
+	early, later, _ := strings.Cut(h.input(2), "\n[나중에 등록된 항목]\n")
+	expect(t, "나눈 목록", fmt.Sprint(strings.Contains(early, "id: then-rule"), strings.Contains(early, "id: later-rule"), strings.Contains(later, "id: later-rule")), "true false true")
+
+	for _, c := range []struct{ name, first, confirm, want string }{
+		{"둘 다 그때는 없었다고 함", "", `{"real":true,"item":"","later_item":"later-rule"}`, "unregistered registered_later later-rule"},
+		{"나중 항목을 item 에 적음", "", `{"real":true,"item":"later-rule"}`, "unregistered registered_later later-rule"},
+		{"1차도 나중 항목을 고름", "later-rule", `{"real":true,"item":"","later_item":"later-rule"}`, "unregistered registered_later later-rule"},
+		{"2차가 1차의 항목을 인정하지 않음", "then-rule", `{"real":true,"item":"","later_item":"later-rule"}`, "disputed <nil> <nil>"},
+		{"목록에 없는 id", "", `{"real":true,"item":"made-up"}`, "disputed <nil> <nil>"},
+	} {
+		h := home(c.first, c.confirm)
+		runCmd("judge-sessions")
+		e := h.events()[0]
+		expect(t, c.name, fmt.Sprint(e["bucket"], " ", e["why"], " ", e["item"]), c.want)
+	}
+}

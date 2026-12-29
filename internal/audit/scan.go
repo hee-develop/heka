@@ -314,7 +314,7 @@ func Scan(home string, cfg *config.Config, rows []ledger.Row, rg Range, now time
 			}
 		}
 		for _, f := range rec.Found {
-			ses.delivered[f.ID] = append(ses.delivered[f.ID], delivery{at: f.Time, text: f.Text})
+			ses.delivered[f.ID] = append(ses.delivered[f.ID], delivery{at: f.Time, text: f.Text, lookup: true})
 		}
 		read = append(read, ses)
 		if !rg.any(ses.days) {

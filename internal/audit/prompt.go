@@ -11,7 +11,9 @@ import (
 	"unicode/utf8"
 
 	"github.com/hee-develop/heka/internal/claudecode"
+	"github.com/hee-develop/heka/internal/config"
 	"github.com/hee-develop/heka/internal/item"
+	"github.com/hee-develop/heka/internal/selector"
 )
 
 var kindNames = map[string]string{claudecode.EntryUser: "사용자", claudecode.EntryAssistant: "에이전트", claudecode.EntryTool: "도구 호출"}
@@ -96,8 +98,8 @@ type shown struct {
 }
 
 // firstInput 은 조각 하나의 1차 입력과 거기 적은 항목들을 만든다.
-// 항목은 그 조각이 끝나기 전에 전달된 것만 적는다. 지금 파일이 없는 항목은 주입문을 알 수 없어 뺀다.
-func (s *Session) firstInput(instruction string, items map[string]*item.Item, chunks []chunk, n, limit int) (string, []shown) {
+// 항목은 그 조각이 끝나기 전에 전달됐고 그 조각의 어느 자리에라도 걸리는 것만 적는다. 지금 파일이 없는 항목은 주입문을 알 수 없어 뺀다.
+func (s *Session) firstInput(cfg *config.Config, items map[string]*item.Item, chunks []chunk, n, limit int) (string, []shown) {
 	c, entries := chunks[n], s.Rec.Entries
 	var ids []string
 	first := map[string]time.Time{}
@@ -105,13 +107,13 @@ func (s *Session) firstInput(instruction string, items map[string]*item.Item, ch
 		for _, d := range ds {
 			earliest(first, id, d.at)
 		}
-		if items[id] != nil && (n == len(chunks)-1 || first[id].Before(entries[c.to].Time)) {
+		if items[id] != nil && s.appliesIn(cfg, items[id], entries[c.from:c.to+1]) && (n == len(chunks)-1 || first[id].Before(entries[c.to].Time)) {
 			ids = append(ids, id)
 		}
 	}
 	slices.Sort(ids)
 	var b strings.Builder
-	b.WriteString(strings.TrimRight(instruction, "\n") + "\n\n[전달된 항목]\n")
+	b.WriteString(strings.TrimRight(cfg.SessionJudge.Instruction, "\n") + "\n\n[작업 위치]\n저장소: " + s.repos(cfg, entries[c.from:c.to+1]) + "\n에이전트: " + selector.MainAgent + "\n\n[전달된 항목]\n")
 	var list []shown
 	for _, id := range ids {
 		it := items[id]
@@ -122,7 +124,7 @@ func (s *Session) firstInput(instruction string, items map[string]*item.Item, ch
 		if i := slices.IndexFunc(entries, func(e claudecode.Entry) bool { return e.Began.After(first[id]) }); i > 0 {
 			at = ref(i) + " 부터"
 		}
-		fmt.Fprintf(&b, "- id: %s\n  필수: %s\n  전달: %s\n  주입문: %s\n", id, must, at, trimmed(it.Text))
+		fmt.Fprintf(&b, "- id: %s\n  필수: %s\n  전달: %s\n%s  주입문: %s\n", id, must, at, condition(it), trimmed(it.Text))
 		list = append(list, shown{id, it.Must})
 	}
 	if len(ids) == 0 {
@@ -158,6 +160,7 @@ type firstAnswer struct {
 type confirmAnswer struct {
 	Real   *bool  `json:"real"`
 	Item   string `json:"item"`
+	Later  string `json:"later_item"`
 	Reason string `json:"reason"`
 }
 
@@ -199,8 +202,8 @@ func head(s string, n int) string {
 }
 
 // confirmInput 은 사건 하나를 다시 묻는 2차 입력이다. 1차가 고른 항목은 알려 주지 않는다.
-// at 은 사건이 드러난 자리, act 는 잘못한 행동의 자리(모르면 -1)다.
-func confirmInput(instruction string, entries []claudecode.Entry, at, act int, ev firstEvent, cands []*item.Item) string {
+// at 은 사건이 드러난 자리, act 는 잘못한 행동의 자리(모르면 -1)다. then 은 그때 있던 후보, later 는 그 뒤에 등록된 후보다.
+func confirmInput(instruction string, entries []claudecode.Entry, at, act int, ev firstEvent, then, later []*item.Item) string {
 	var b strings.Builder
 	wrong := "모름"
 	if act >= 0 {
@@ -222,12 +225,17 @@ func confirmInput(instruction string, entries []claudecode.Entry, at, act int, e
 		}
 		b.WriteString(block(i, entries[i], "", head(entries[i].Text, n)))
 	}
-	b.WriteString("\n[후보 항목]\n")
-	for _, it := range cands {
-		fmt.Fprintf(&b, "- id: %s\n  주입문: %s\n", it.ID, trimmed(it.Text))
-	}
-	if len(cands) == 0 {
-		b.WriteString("(없음)\n")
+	for _, l := range []struct {
+		title string
+		items []*item.Item
+	}{{"후보 항목", then}, {"나중에 등록된 항목", later}} {
+		b.WriteString("\n[" + l.title + "]\n")
+		for _, it := range l.items {
+			fmt.Fprintf(&b, "- id: %s\n%s  주입문: %s\n", it.ID, condition(it), trimmed(it.Text))
+		}
+		if len(l.items) == 0 {
+			b.WriteString("(없음)\n")
+		}
 	}
 	b.WriteString("\n위 기록에 답하지 않는다. 판정한 결과만 JSON 하나로 쓴다.\n")
 	return b.String()
@@ -246,11 +254,12 @@ type Plan struct {
 }
 
 // Plan 은 판정 명령을 부르지 않고 드는 양을 잰다.
-func (s *Session) Plan(instruction string, items map[string]*item.Item, limit int) Plan {
+func (s *Session) Plan(cfg *config.Config, items map[string]*item.Item) Plan {
+	limit := cfg.SessionJudge.ChunkChars
 	p := Plan{Session: s.ID, Start: formatTS(s.Start), End: formatTS(s.End), State: s.State}
 	chunks := split(s.Rec.Entries, limit)
 	for n, c := range chunks {
-		in, _ := s.firstInput(instruction, items, chunks, n, limit)
+		in, _ := s.firstInput(cfg, items, chunks, n, limit)
 		p.InputChars += utf8.RuneCountInString(in)
 		p.RecordChars += utf8.RuneCountInString(c.body)
 	}
