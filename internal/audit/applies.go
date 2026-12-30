@@ -61,6 +61,52 @@ func condition(it *item.Item) string {
 	return "  조건: " + strings.Join(parts, ", ") + "\n"
 }
 
+// facts 는 입력의 머리에 적는 본체 세션의 사실이다. note 는 어느 때의 것인지 밝히는 말이다.
+func facts(note, repo, model string) string {
+	return "\n\n[세션 정보]" + note + "\n저장소: " + repo + "\n에이전트: " + selector.MainAgent + "\n모델: " + model + "\n"
+}
+
+// models 는 토막들을 쓴 모델의 이름이다. 도중에 바뀌면 바뀐 자리를 함께 적는다. from 은 첫 토막의 번호다.
+func models(entries []claudecode.Entry, from int) string {
+	var names []string
+	last := ""
+	for i, e := range entries {
+		if e.Model == "" || e.Model == last {
+			continue
+		}
+		if last = e.Model; len(names) == 0 {
+			names = append(names, e.Model)
+		} else {
+			names = append(names, e.Model+"("+ref(from+i)+" 부터)")
+		}
+	}
+	if len(names) == 0 {
+		return "모름"
+	}
+	return strings.Join(names, ", ")
+}
+
+// modelOf 는 잘못한 행동을 쓴 모델이다. 행동을 모르면 사건이 드러날 때까지 모델이 하나뿐일 때만 안다.
+func modelOf(entries []claudecode.Entry, at, act int) string {
+	if act >= 0 {
+		return models(entries[act:act+1], act)
+	}
+	name := ""
+	for _, e := range entries[:at+1] {
+		if e.Kind == claudecode.EntryUser {
+			continue
+		}
+		if e.Model == "" || (name != "" && e.Model != name) {
+			return "모름"
+		}
+		name = e.Model
+	}
+	if name == "" {
+		return "모름"
+	}
+	return name
+}
+
 // repos 는 토막들의 작업 폴더가 든 저장소의 이름이다.
 func (s *Session) repos(cfg *config.Config, entries []claudecode.Entry) string {
 	var names []string

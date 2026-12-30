@@ -1,6 +1,7 @@
 package audit
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,7 +14,7 @@ import (
 	"github.com/hee-develop/heka/internal/claudecode"
 	"github.com/hee-develop/heka/internal/config"
 	"github.com/hee-develop/heka/internal/item"
-	"github.com/hee-develop/heka/internal/selector"
+	"github.com/hee-develop/heka/internal/ledger"
 )
 
 var kindNames = map[string]string{claudecode.EntryUser: "사용자", claudecode.EntryAssistant: "에이전트", claudecode.EntryTool: "도구 호출"}
@@ -29,8 +30,43 @@ func place(s string, entries []claudecode.Entry) int {
 	return n - 1
 }
 
+// clock 은 입력에 적는 시각이다. 발언, 행동, 전달, 등록이 모두 이 꼴이고 현지 시각이다.
+func clock(t time.Time) string {
+	if t.IsZero() {
+		return "모름"
+	}
+	return t.Local().Format(time.DateTime)
+}
+
 func block(i int, e claudecode.Entry, note, text string) string {
-	return fmt.Sprintf("[%s] %s%s\n%s\n", ref(i), kindNames[e.Kind], note, text)
+	if e.Kind == claudecode.EntryUser && clock(e.Time) != clock(e.Seen) {
+		note = " (보낸 때는 " + clock(e.Time) + ")" + note
+	}
+	return fmt.Sprintf("[%s] %s %s%s\n%s\n", ref(i), kindNames[e.Kind], clock(e.Seen), note, text)
+}
+
+// times 는 항목이 등록된 시각과 이 세션에 처음 전달된 시각을 적은 두 줄이다.
+func (s *Session) times(reg registry, id string) string {
+	at := "이 세션에 없음"
+	if first := s.firstDelivery(id); !first.IsZero() {
+		at = clock(first) + " (마지막 토막 뒤)"
+		if i := slices.IndexFunc(s.Rec.Entries, func(e claudecode.Entry) bool { return e.Seen.After(first) }); i == 0 {
+			at = clock(first) + " (처음부터)"
+		} else if i > 0 {
+			at = clock(first) + " (" + ref(i) + " 부터)"
+		}
+	}
+	return "  등록: " + reg.when(id) + "\n  전달: " + at + "\n"
+}
+
+// firstDelivery 는 항목이 이 세션에 처음 전달된 시각이다. 전달된 적이 없으면 빈 시각이다.
+func (s *Session) firstDelivery(id string) (first time.Time) {
+	for _, d := range s.delivered[id] {
+		if first.IsZero() || d.at.Before(first) {
+			first = d.at
+		}
+	}
+	return first
 }
 
 // chunk 는 세션 기록의 한 조각이다. from 과 to 는 든 토막의 번호(양끝 포함)다.
@@ -99,32 +135,31 @@ type shown struct {
 
 // firstInput 은 조각 하나의 1차 입력과 거기 적은 항목들을 만든다.
 // 항목은 그 조각이 끝나기 전에 전달됐고 그 조각의 어느 자리에라도 걸리는 것만 적는다. 훅이 이미 넣은 것은 걸린 것이다. 지금 파일이 없는 항목은 주입문을 알 수 없어 뺀다.
-func (s *Session) firstInput(cfg *config.Config, items map[string]*item.Item, chunks []chunk, n, limit int) (string, []shown) {
+func (s *Session) firstInput(cfg *config.Config, items map[string]*item.Item, reg registry, chunks []chunk, n, limit int) (string, []shown) {
 	c, entries := chunks[n], s.Rec.Entries
+	end := entries[c.to].Time
+	if seen := entries[c.to].Seen; seen.After(end) {
+		end = seen
+	}
 	var ids []string
-	first := map[string]time.Time{}
-	for id, ds := range s.delivered {
-		for _, d := range ds {
-			earliest(first, id, d.at)
-		}
-		if items[id] != nil && (hooked(s.delivered[id], entries[c.to].Time) || s.appliesIn(cfg, items[id], entries[c.from:c.to+1])) && (n == len(chunks)-1 || first[id].Before(entries[c.to].Time)) {
+	for id := range s.delivered {
+		if items[id] != nil && (hooked(s.delivered[id], end) || s.appliesIn(cfg, items[id], entries[c.from:c.to+1])) && (n == len(chunks)-1 || s.firstDelivery(id).Before(end)) {
 			ids = append(ids, id)
 		}
 	}
-	slices.Sort(ids)
+	slices.SortFunc(ids, func(a, b string) int {
+		return cmp.Or(s.firstDelivery(a).Compare(s.firstDelivery(b)), strings.Compare(a, b))
+	})
 	var b strings.Builder
-	b.WriteString(strings.TrimRight(cfg.SessionJudge.Instruction, "\n") + "\n\n[작업 위치]\n저장소: " + s.repos(cfg, entries[c.from:c.to+1]) + "\n에이전트: " + selector.MainAgent + "\n\n[전달된 항목]\n")
+	b.WriteString(strings.TrimRight(cfg.SessionJudge.Instruction, "\n") + facts("", s.repos(cfg, entries[c.from:c.to+1]), models(entries[c.from:c.to+1], c.from)) + "\n[전달된 항목]\n")
 	var list []shown
 	for _, id := range ids {
 		it := items[id]
-		must, at := "아니오", "처음부터"
+		must := "아니오"
 		if it.Must {
 			must = "예"
 		}
-		if i := slices.IndexFunc(entries, func(e claudecode.Entry) bool { return e.Began.After(first[id]) }); i > 0 {
-			at = ref(i) + " 부터"
-		}
-		fmt.Fprintf(&b, "- id: %s\n  필수: %s\n  전달: %s\n%s  주입문: %s\n", id, must, at, condition(it), trimmed(it.Text))
+		fmt.Fprintf(&b, "- id: %s\n  필수: %s\n%s%s  주입문: %s\n", id, must, s.times(reg, id), condition(it), trimmed(it.Text))
 		list = append(list, shown{id, it.Must})
 	}
 	if len(ids) == 0 {
@@ -158,10 +193,32 @@ type firstAnswer struct {
 }
 
 type confirmAnswer struct {
-	Real   *bool  `json:"real"`
-	Item   string `json:"item"`
-	Later  string `json:"later_item"`
-	Reason string `json:"reason"`
+	Real       *bool           `json:"real"`
+	Item       string          `json:"item"`
+	Later      string          `json:"later_item"`
+	NotApplied json.RawMessage `json:"not_applied"` // 곁들이는 답이라, 꼴이 달라도 판정을 실패시키지 않는다
+	Reason     string          `json:"reason"`
+}
+
+// notApplied 는 2차가 그 항목을 적용 대상이 아니라고 본 까닭이다. 그렇게 답하지 않았으면 빈 값이다.
+func (a confirmAnswer) notApplied(id string) string {
+	var list []struct {
+		ID  string `json:"id"`
+		Why string `json:"why"`
+	}
+	if id == "" || json.Unmarshal(a.NotApplied, &list) != nil {
+		return ""
+	}
+	for _, n := range list {
+		if n.ID != id {
+			continue
+		}
+		if slices.Contains(ledger.NotAppliedScopes, n.Why) {
+			return n.Why
+		}
+		return ledger.ScopeOther
+	}
+	return ""
 }
 
 // decode 는 출력에서 ok 가 참인 첫 JSON 객체를 찾는다. 앞뒤에 다른 글이 있어도 된다.
@@ -203,13 +260,16 @@ func head(s string, n int) string {
 
 // confirmInput 은 사건 하나를 다시 묻는 2차 입력이다. 1차가 고른 항목은 알려 주지 않는다.
 // at 은 사건이 드러난 자리, act 는 잘못한 행동의 자리(모르면 -1)다. then 은 그때 있던 후보, later 는 그 뒤에 등록된 후보다.
-func confirmInput(instruction string, entries []claudecode.Entry, at, act int, ev firstEvent, then, later []*item.Item) string {
+func (s *Session) confirmInput(cfg *config.Config, reg registry, at, act int, ev firstEvent, then, later []*item.Item) string {
 	var b strings.Builder
-	wrong := "모름"
+	entries := s.Rec.Entries
+	wrong, when, note := "모름", entries[at], " (사건이 드러날 때. 잘못한 행동은 모름)"
 	if act >= 0 {
-		wrong = ref(act)
+		when, note = entries[act], " (잘못한 행동을 할 때)"
+		wrong = ref(act) + " (" + clock(when.Seen) + ")"
 	}
-	fmt.Fprintf(&b, "%s\n\n[사건]\n종류: %s\n자리: %s\n잘못한 행동: %s\n인용: %s\n설명: %s\n\n[기록]\n", strings.TrimRight(instruction, "\n"), ev.Kind, ref(at), wrong, ev.Quote, ev.Description)
+	b.WriteString(strings.TrimRight(cfg.SessionJudge.ConfirmInstruction, "\n") + facts(note, s.repos(cfg, []claudecode.Entry{when}), modelOf(entries, at, act)))
+	fmt.Fprintf(&b, "\n[사건]\n종류: %s\n자리: %s\n잘못한 행동: %s\n인용: %s\n설명: %s\n\n[기록]\n", ev.Kind, ref(at)+" ("+clock(entries[at].Seen)+")", wrong, ev.Quote, ev.Description)
 	last := -1
 	for i := range entries {
 		if (i < at-aroundBefore || i > at+aroundAfter) && (act < 0 || i < act-1 || i > act+1) {
@@ -231,7 +291,7 @@ func confirmInput(instruction string, entries []claudecode.Entry, at, act int, e
 	}{{"후보 항목", then}, {"나중에 등록된 항목", later}} {
 		b.WriteString("\n[" + l.title + "]\n")
 		for _, it := range l.items {
-			fmt.Fprintf(&b, "- id: %s\n%s  주입문: %s\n", it.ID, condition(it), trimmed(it.Text))
+			fmt.Fprintf(&b, "- id: %s\n%s%s  주입문: %s\n", it.ID, s.times(reg, it.ID), condition(it), trimmed(it.Text))
 		}
 		if len(l.items) == 0 {
 			b.WriteString("(없음)\n")
@@ -253,13 +313,13 @@ type Plan struct {
 	Calls       int    `json:"calls"`
 }
 
-// Plan 은 판정 명령을 부르지 않고 드는 양을 잰다.
-func (s *Session) Plan(cfg *config.Config, items map[string]*item.Item) Plan {
+// plan 은 판정 명령을 부르지 않고 드는 양을 잰다.
+func (s *Session) plan(cfg *config.Config, items map[string]*item.Item, reg registry) Plan {
 	limit := cfg.SessionJudge.ChunkChars
 	p := Plan{Session: s.ID, Start: formatTS(s.Start), End: formatTS(s.End), State: s.State}
 	chunks := split(s.Rec.Entries, limit)
 	for n, c := range chunks {
-		in, _ := s.firstInput(cfg, items, chunks, n, limit)
+		in, _ := s.firstInput(cfg, items, reg, chunks, n, limit)
 		p.InputChars += utf8.RuneCountInString(in)
 		p.RecordChars += utf8.RuneCountInString(c.body)
 	}

@@ -48,6 +48,19 @@ type Judge struct {
 	ix    *index.Index
 }
 
+// Plans 는 세션마다 판정에 드는 양의 어림이다. 판정 명령을 부르지 않는다.
+func Plans(home string, cfg *config.Config, rows []ledger.Row, sessions []*Session) ([]Plan, error) {
+	items, err := LoadItems(home, cfg)
+	if err != nil {
+		return nil, err
+	}
+	reg, out := newRegistry(home, rows), []Plan{}
+	for _, s := range sessions {
+		out = append(out, s.plan(cfg, items, reg))
+	}
+	return out, nil
+}
+
 // NewJudge 는 색인을 준비한다. 색인이 낡았으면 다시 만든다.
 func NewJudge(home string, cfg *config.Config, rows []ledger.Row) (*Judge, error) {
 	items, err := LoadItems(home, cfg)
@@ -171,7 +184,7 @@ func (j *Judge) judge(ctx context.Context, s *Session, sj *ledger.SessionJudge, 
 	done := map[firstEvent]bool{}
 	answers := map[string][]string{} // 필수 항목 → 조각마다의 답
 	for n, ch := range chunks {
-		in, list := s.firstInput(j.cfg, j.items, chunks, n, c.ChunkChars)
+		in, list := s.firstInput(j.cfg, j.items, j.reg, chunks, n, c.ChunkChars)
 		out, why, err := j.ask(ctx, sj, in)
 		if err != nil {
 			return why, err
@@ -212,7 +225,7 @@ func (j *Judge) judge(ctx context.Context, s *Session, sj *ledger.SessionJudge, 
 			}
 			if at < 0 || at > ch.to || !known {
 				// 기록에 없는 자리나 모르는 종류다. 확인할 수 없으므로 갈래에 넣지 않는다.
-				e.Bucket = ledger.BucketDisputed
+				e.Bucket, e.Why = ledger.BucketDisputed, ledger.WhyBadRef
 				ev.Events = append(ev.Events, e)
 				continue
 			}
@@ -227,6 +240,9 @@ func (j *Judge) judge(ctx context.Context, s *Session, sj *ledger.SessionJudge, 
 			act := place(wrong, entries)
 			if act > at || (act >= 0 && entries[act].Kind == claudecode.EntryUser) {
 				act = -1 // 드러난 뒤의 것이나 사용자의 말은 잘못한 행동일 수 없다
+			}
+			if act >= 0 && fe.Kind == ledger.KindUserCorrection && entries[act].Began.After(entries[at].Time) {
+				act, e.LateAction = -1, true // 교정을 보낼 때 아직 없던 행동은 그 교정이 고친 잘못일 수 없다
 			}
 			e.UUID, e.TS = entries[at].UUID, formatTS(entries[at].Time)
 			if act >= 0 {
@@ -263,6 +279,7 @@ func merge(events []EvidenceEvent, e EvidenceEvent) []EvidenceEvent {
 	}
 	o.AlsoViolation = both
 	o.Unfit = max(o.Unfit, e.Unfit)
+	o.LateAction = o.LateAction || e.LateAction
 	if o.FirstVoid == "" {
 		o.FirstVoid = e.FirstVoid
 	}
@@ -282,21 +299,21 @@ func (j *Judge) confirm(ctx context.Context, s *Session, sj *ledger.SessionJudge
 	cwd := s.cwd(when)
 	// 범위는 그때 훅이 썼을 것과 같아야 한다. 좁으면 있는 항목을 못 찾아 "미등록"이 된다.
 	res, err := lookup.Find(j.ix, j.cfg, lookup.Query{Text: fe.Description, Scopes: claudecode.Scopes(j.cfg, cwd),
-		Limit: c.Candidates, Budget: math.MaxInt32, Today: when.Time.Local().Format(time.DateOnly)})
+		Limit: c.Candidates, Budget: math.MaxInt32, Today: when.Seen.Local().Format(time.DateOnly)})
 	if err != nil {
 		return "search", err
 	}
 	// 그때 없던 항목은 막을 수 없었다. 나중 항목이 더 꼭 맞아도 그때 있던 항목을 밀어내지 않게 따로 묻는다.
 	registeredLater := func(id string) bool {
-		if _, ok := lastBefore(s.delivered[id], when.Began); ok {
+		if _, ok := lastBefore(s.delivered[id], when.Seen); ok {
 			return false
 		}
-		yes, known := j.reg.before(id, when.Began)
+		yes, known := j.reg.before(id, when.Seen)
 		return known && !yes
 	}
 	// 훅이 그 행동 전에 넣은 항목은 넣었다는 사실이 걸린다는 증거다. 어긴 폴더가 조건 밖이어도 뺄 수 없다.
 	fits := func(it *item.Item) bool {
-		return hooked(s.delivered[it.ID], when.Began) || applies(j.cfg, it, cwd)
+		return hooked(s.delivered[it.ID], when.Seen) || applies(j.cfg, it, cwd)
 	}
 	var then, later, unfit []*item.Item
 	add := func(id string) {
@@ -322,7 +339,7 @@ func (j *Judge) confirm(ctx context.Context, s *Session, sj *ledger.SessionJudge
 	for _, l := range [][]*item.Item{then, later} {
 		slices.SortFunc(l, func(a, b *item.Item) int { return strings.Compare(a.ID, b.ID) })
 	}
-	out, why, err := j.ask(ctx, sj, confirmInput(c.ConfirmInstruction, entries, at, act, fe, then, later))
+	out, why, err := j.ask(ctx, sj, s.confirmInput(j.cfg, j.reg, at, act, fe, then, later))
 	if err != nil {
 		return why, err
 	}
@@ -352,9 +369,25 @@ func (j *Judge) confirm(ctx context.Context, s *Session, sj *ledger.SessionJudge
 		pick = a.Later // 그때 있던 것은 없다고 했다. 1차도 그렇게 보았으면 어느 쪽이든 미등록이다
 	}
 	if !*a.Real || !offered || !agree {
+		// 까닭만 나눠 적고 갈래는 바꾸지 않는다. 적용 대상이 아니라는 답은 항목의 문구가 모호한 탓일 수도, 판정의 오류일 수도 있어 사람이 가린다.
 		e.Bucket = ledger.BucketDisputed
-		if *a.Real && offered && fe.Item == "" {
+		scope := ""
+		if !void && a.Item == "" { // 다른 항목을 골랐으면 그것이 갈린 까닭이다
+			scope = a.notApplied(fe.Item)
+		}
+		switch {
+		case !offered:
+			e.Why = ledger.WhyBadAnswer
+		case scope != "" && (*a.Real || fe.Kind == ledger.KindRuleViolation): // 걸리지 않는 규칙은 어길 수 없으므로 위반이 아니라는 답과 함께 온다
+			e.Why, e.NotApplied = ledger.WhyNotApplicable, scope
+		case !*a.Real:
+			e.Why = ledger.WhyNotReal
+		case fe.Item == "":
 			e.Why = ledger.WhyFirstMissed
+		case a.Item == "":
+			e.Why = ledger.WhyItemDenied
+		default:
+			e.Why = ledger.WhyOtherItem
 		}
 		return "", nil
 	}

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -26,16 +27,22 @@ const (
 	toolErrorRunes = 300  // 실패한 도구 결과의 앞부분
 )
 
+// syntheticModel 은 모델이 쓰지 않은 줄(오류 안내 등)에 Claude Code 가 적는 이름이다.
+const syntheticModel = "<synthetic>"
+
 // Entry 는 세션 기록에서 추린 한 토막이다.
 // Began 은 그 토막이 든 모델 메시지의 첫 줄이 적힌 시각이다. 한 메시지에서 도구를 여럿 부르면 앞 호출의 훅이 뒤 호출보다
 // 먼저 돌 수 있지만, 모델은 메시지를 다 쓴 다음에야 그 글을 본다. 그래서 "알고 했는가"는 Time 이 아니라 Began 으로 본다.
+// 에이전트가 일하는 동안 사용자가 보낸 글은 보낸 때(Time)로 적히지만, 하던 도구 호출이 끝난 자리에서야 에이전트에게 보인다.
 type Entry struct {
 	UUID  string
 	Time  time.Time
 	Began time.Time
+	Seen  time.Time // 앞뒤를 견줄 때의 시각. 에이전트의 것은 Began, 사용자의 글은 에이전트에게 보인 때다
 	Kind  string
 	Text  string
 	Cwd   string // 그때의 작업 폴더
+	Model string // 에이전트의 토막을 쓴 모델. 모르면 빈 값이다
 }
 
 // Found 는 에이전트가 직접 찾아(heka_find, heka find) 받은 항목이다. Text 는 결과에 적힌 주입문의 첫 줄이다.
@@ -48,9 +55,9 @@ type Found struct {
 // Record 는 세션 판정이 읽는, 추린 세션 기록이다.
 type Record struct {
 	Cwd      string
-	Messages int // 알아본 사용자·에이전트 줄의 수. 0 이면 빈 기록이거나 형식을 모르는 기록이다
-	Replies  int // 에이전트의 줄로 보이는 것의 수. 다른 칸을 알아보지 못한 줄도 센다
-	Entries  []Entry
+	Messages int     // 알아본 사용자·에이전트 줄의 수. 0 이면 빈 기록이거나 형식을 모르는 기록이다
+	Replies  int     // 에이전트의 줄로 보이는 것의 수. 다른 칸을 알아보지 못한 줄도 센다
+	Entries  []Entry // Seen 의 순서다
 	Found    []Found
 }
 
@@ -69,6 +76,7 @@ type recordLine struct {
 	Feedback    json.RawMessage `json:"userFeedback"` // 도구 호출을 거절하며 사용자가 친 글
 	Message     struct {
 		ID      string          `json:"id"`
+		Model   string          `json:"model"`
 		Content json.RawMessage `json:"content"`
 	} `json:"message"`
 }
@@ -106,6 +114,7 @@ func ReadRecord(path string, toolPrefixes []string) (*Record, error) {
 	rec := &Record{}
 	asks, seen, calls := map[string]bool{}, map[string]bool{}, map[string]call{}
 	began := map[string]time.Time{} // message.id → 그 메시지의 첫 줄의 시각
+	var latest time.Time            // 지금까지 읽은 줄의 가장 늦은 시각
 	add := func(l recordLine, kind, text string) {
 		if strings.TrimSpace(text) == "" {
 			return
@@ -117,6 +126,12 @@ func ReadRecord(path string, toolPrefixes []string) (*Record, error) {
 		e := Entry{UUID: l.UUID, Time: l.Timestamp, Began: l.Timestamp, Kind: kind, Text: text, Cwd: l.Cwd}
 		if t, ok := began[l.Message.ID]; ok && kind != EntryUser {
 			e.Began = t
+		}
+		e.Seen = e.Began
+		if kind == EntryUser {
+			e.Seen = latest
+		} else if l.Message.Model != syntheticModel {
+			e.Model = l.Message.Model
 		}
 		rec.Entries = append(rec.Entries, e)
 	}
@@ -134,6 +149,9 @@ func ReadRecord(path string, toolPrefixes []string) (*Record, error) {
 		}
 		if maybe && lerr == nil && !l.IsSidechain && l.UUID != "" && !seen[l.UUID] && (l.Type == "user" || l.Type == "assistant" || l.Type == "attachment") {
 			seen[l.UUID] = true
+			if l.Timestamp.After(latest) {
+				latest = l.Timestamp
+			}
 			if l.Type != "attachment" {
 				rec.Messages++
 			}
@@ -184,6 +202,7 @@ func ReadRecord(path string, toolPrefixes []string) (*Record, error) {
 		}
 		if rerr != nil {
 			if errors.Is(rerr, io.EOF) {
+				slices.SortStableFunc(rec.Entries, func(a, b Entry) int { return a.Seen.Compare(b.Seen) })
 				return rec, nil
 			}
 			return nil, rerr

@@ -1,6 +1,7 @@
 package audit
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"os"
@@ -42,6 +43,38 @@ func (v *Verdicts) add(verdict string) {
 	}
 }
 
+// whyUnrecorded 는 까닭을 적지 않던 때의 불일치다.
+const whyUnrecorded = "unrecorded"
+
+// counts 는 정해진 값마다의 수다.
+type counts map[string]int
+
+func (c *counts) add(k string) {
+	if *c == nil {
+		*c = counts{}
+	}
+	(*c)[k]++
+}
+
+// disputeNames 와 scopeNames 는 보고서에 적는 순서와 이름이다.
+var (
+	disputeNames = [][2]string{{ledger.WhyNotApplicable, "적용 대상이 아니라고 봄"}, {ledger.WhyItemDenied, "다루지 않는다고 봄"}, {ledger.WhyOtherItem, "다른 항목을 고름"},
+		{ledger.WhyFirstMissed, "1차가 놓친 항목을 고름"}, {ledger.WhyNotReal, "사건이 아니라고 봄"}, {ledger.WhyBadAnswer, "확인할 수 없는 답"},
+		{ledger.WhyBadRef, "기록에 없는 자리나 모르는 종류"}, {whyUnrecorded, "까닭이 적히지 않음"}}
+	scopeNames = [][2]string{{ledger.ScopeModel, "모델"}, {ledger.ScopeAgent, "역할"}, {ledger.ScopeRepo, "저장소"}, {ledger.ScopeAction, "동작"}, {ledger.ScopePath, "경로"}, {ledger.ScopeOther, "그 밖"}}
+)
+
+// text 는 0 이 아닌 수를 names 의 순서로 적는다.
+func (c counts) text(names [][2]string) string {
+	var out []string
+	for _, n := range names {
+		if c[n[0]] > 0 {
+			out = append(out, fmt.Sprintf("%s %d", n[1], c[n[0]]))
+		}
+	}
+	return strings.Join(out, ", ")
+}
+
 // Bucket 은 기간 하나의 집계다.
 // 사건은 그 사건의 시각으로, 필수 항목의 판정은 세션이 끝난 시각으로 기간에 넣는다.
 // 세션은 활동한 기간마다 센다. 그래서 기간을 넘는 세션이 있으면 기간별 세션 수의 합은 전체보다 크다.
@@ -62,10 +95,13 @@ type Bucket struct {
 	NoneMatched  int      `json:"unregistered_none_matched"` // unregistered 가운데 후보가 모두 아니라고 한 것
 	TimeUnknown  int      `json:"time_unknown"`
 	NoAction     int      `json:"time_unknown_no_action"` // time_unknown 가운데 잘못한 행동을 가리키지 못한 것
+	LateAction   int      `json:"late_action"`            // 찾은 것(사건과 불일치) 가운데 교정을 보낸 뒤에 시작한 행동을 가리켜 그 지목을 무효로 한 것
 	Disputed     int      `json:"disputed"`
-	FirstMissed  int      `json:"disputed_first_missed"` // disputed 가운데 1차가 놓친 전달된 항목을 2차가 고른 것
-	DisputedRate int      `json:"disputed_percent"`      // 찾은 것(사건과 불일치) 가운데 불일치
-	Incidents    int      `json:"incidents"`             // 세 갈래와 기준 모름의 합. 불일치는 넣지 않는다
+	FirstMissed  int      `json:"disputed_first_missed"`                // disputed 가운데 1차가 놓친 전달된 항목을 2차가 고른 것
+	DisputedBy   counts   `json:"disputed_by,omitempty"`                // disputed 의 까닭 → 수
+	NotFor       counts   `json:"disputed_not_applicable_by,omitempty"` // disputed 가운데 2차가 1차의 항목을 적용 대상이 아니라고 본 것: 무엇 때문인가 → 수
+	DisputedRate int      `json:"disputed_percent"`                     // 찾은 것(사건과 불일치) 가운데 불일치
+	Incidents    int      `json:"incidents"`                            // 세 갈래와 기준 모름의 합. 불일치는 넣지 않는다
 	PerSession   float64  `json:"incidents_per_session"`
 	Corrections  int      `json:"user_corrections"`     // incidents 가운데 사용자 교정
 	Violations   int      `json:"rule_violations"`      // incidents 가운데 알려진 규칙 위반
@@ -79,6 +115,9 @@ type Bucket struct {
 
 func (b *Bucket) event(e ledger.JudgedEvent) {
 	b.Unfit += e.Unfit
+	if e.LateAction {
+		b.LateAction++
+	}
 	if e.FirstVoid != "" {
 		b.FirstVoid++
 		if e.FirstVoid == ledger.VoidRegisteredLater {
@@ -111,6 +150,10 @@ func (b *Bucket) event(e ledger.JudgedEvent) {
 		}
 	default:
 		b.Disputed++
+		b.DisputedBy.add(cmp.Or(e.Why, whyUnrecorded))
+		if e.NotApplied != "" {
+			b.NotFor.add(e.NotApplied)
+		}
 		if e.Why == ledger.WhyFirstMissed {
 			b.FirstMissed++
 		}
@@ -480,6 +523,14 @@ func (r Report) Text() string {
 	}
 	fmt.Fprintf(&b, "- 한 행동에 교정과 위반이 따로 남은 것: %d. 한쪽에 항목이 없어 합치지 못했고, 같은 잘못이 두 건으로 세였을 수 있다\n", t.Unmerged)
 	fmt.Fprintf(&b, "- 불일치: %d (찾은 것의 %d%%). 사건 수에 넣지 않았다. 그중 1차가 놓친 전달된 항목을 2차가 고른 것 %d\n", t.Disputed, t.DisputedRate, t.FirstMissed)
+	if t.Disputed > 0 {
+		why := t.DisputedBy.text(disputeNames)
+		if n := t.DisputedBy[ledger.WhyNotApplicable]; n > 0 {
+			head := fmt.Sprintf("%s %d", disputeNames[0][1], n)
+			why = strings.Replace(why, head, head+"("+t.NotFor.text(scopeNames)+")", 1) + ". 적용 대상이 아니라고 본 것은 항목의 문구가 모호한 탓인지 판정의 오류인지 근거 파일로 가린다"
+		}
+		fmt.Fprintf(&b, "- 불일치의 까닭: %s\n", why)
+	}
 	fmt.Fprintf(&b, "- 1차 선택 무효 %d: 그 행동 뒤에 등록된 항목을 고름 %d, 조건이 맞지 않는 항목을 고름 %d. 2차의 답을 썼다\n", t.FirstVoid, t.VoidLater, t.FirstVoid-t.VoidLater)
 	fmt.Fprintf(&b, "- 조건이 맞지 않아 후보에서 뺀 항목 %d (찾은 것마다 센 합)\n", t.Unfit)
 	fmt.Fprintf(&b, "- 전달됐는데 위반 %d 가운데 전달 뒤 항목이 바뀐 것: %d\n", t.Delivered, t.Changed)
@@ -487,6 +538,7 @@ func (r Report) Text() string {
 	fmt.Fprintf(&b, "- 미등록 %d: 후보가 없던 것 %d, 후보가 모두 아니라고 한 것 %d, 행동 뒤에 등록된 것 %d. 검색이 찾지 못한 항목이 섞일 수 있다\n",
 		t.Unregistered, t.NoCandidate, t.NoneMatched, t.Unregistered-t.NoCandidate-t.NoneMatched)
 	fmt.Fprintf(&b, "- 기준 모름 %d: 잘못한 행동을 가리키지 못함 %d, 등록 시각을 모름 %d\n", t.TimeUnknown, t.NoAction, t.TimeUnknown-t.NoAction)
+	fmt.Fprintf(&b, "- 1차가 교정을 보낸 뒤에 시작한 행동을 가리켜 무효로 한 것 %d (행동 모름으로 두었고, 찾은 것마다 센 합이다)\n", t.LateAction)
 	v := t.Items
 	fmt.Fprintf(&b, "- 전달된 필수 항목: 지킴 %d, 어김 %d, 갈림 %d, 해당 없음 %d, 답 없음 %d\n", v.Kept, v.Violated, v.Split, v.NA, v.Unanswered)
 	fmt.Fprintf(&b, "- 제외: %s\n", r.Excluded.Text())

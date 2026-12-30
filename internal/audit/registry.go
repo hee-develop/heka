@@ -54,6 +54,18 @@ func (r registry) before(id string, t time.Time) (yes, known bool) {
 	return false, false
 }
 
+// when 은 항목이 등록된 시각을 적은 글이다. git 이력만 있으면 "늦어도"를 붙이고, 알 수 없으면 "모름"이다.
+func (r registry) when(id string) string {
+	at, exact := r.exact[id]
+	if by, ok := r.by[id]; ok && (!exact || by.Before(at)) {
+		return "늦어도 " + clock(by)
+	}
+	if !exact {
+		return "모름"
+	}
+	return clock(at)
+}
+
 // earliest 는 가장 이른 시각을 적는다.
 func earliest(m map[string]time.Time, id string, t time.Time) {
 	if old, ok := m[id]; !ok || t.Before(old) {
