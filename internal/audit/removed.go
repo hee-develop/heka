@@ -21,7 +21,7 @@ import (
 	"github.com/hee-develop/heka/internal/lookup"
 )
 
-// removedTop 은 2차에 넣을 지워진 후보의 상한이다. 그 세션에 전달된 것은 이 수와 따로 든다(잠정).
+// removedTop 은 낱말 점수로만 잡힌 지워진 후보의 상한이다. 전달된 것과 주제어가 맞은 것은 이 수와 따로 든다(잠정).
 const removedTop = 5
 
 // relation 은 지워진 항목 대신 남은 항목이다.
@@ -76,10 +76,54 @@ func Merged(home string, rows []ledger.Row) map[string]string {
 	return out
 }
 
-// lifeEvent 는 항목이 생기거나 지워진 때다.
+// lifeEvent 는 항목이 생기거나 지워진 때다. exact 는 원장의 줄이 말하는 시각이다. 커밋은 등록보다 늦을 수 있다.
 type lifeEvent struct {
-	at   time.Time
-	born bool
+	at          time.Time
+	born, exact bool
+}
+
+// lives 는 이력과 원장에서 항목마다 생기고 지워진 때를 시각 순서로 모은다.
+func lives(cs []change, rows []ledger.Row) map[string][]lifeEvent {
+	out := map[string][]lifeEvent{}
+	for _, c := range cs {
+		if c.added || c.blob == "" {
+			out[c.id] = append(out[c.id], lifeEvent{c.at, c.added, false})
+		}
+	}
+	for _, row := range rows {
+		added := row.Event == "add" && row.Moment == "added"
+		if (added || row.Event == "retire") && len(row.Injected) > 0 {
+			id := row.Injected[0].ID
+			out[id] = append(out[id], lifeEvent{parseTS(row.TS), added, true})
+		}
+	}
+	for _, l := range out {
+		slices.SortStableFunc(l, func(a, b lifeEvent) int { return a.at.Compare(b.at) })
+	}
+	return out
+}
+
+// gap 은 지웠다가 다시 등록할 때까지 항목이 없던 동안이다.
+type gap struct{ from, to time.Time }
+
+// gaps 는 다시 등록한 때를 원장이 말하는 빈 기간만 돌려준다. 커밋만 있으면 언제 돌아왔는지 모른다.
+// 1분 안에 다시 등록한 것은 항목을 고친 것이라 빈 기간으로 보지 않는다.
+func gaps(life []lifeEvent) (out []gap) {
+	var dead time.Time
+	for _, e := range life {
+		switch {
+		case !e.born && dead.IsZero():
+			dead = e.at
+		case e.born && e.exact && !dead.IsZero():
+			if e.at.Sub(dead) >= time.Minute {
+				out = append(out, gap{dead, e.at})
+			}
+			dead = time.Time{}
+		case e.born && !e.exact:
+			dead = time.Time{}
+		}
+	}
+	return out
 }
 
 // version 은 이력에 담긴 항목의 글 하나다.
@@ -95,15 +139,21 @@ type removed struct {
 	rel      relation
 }
 
-// existed 는 t 에 있었는가다. known 은 t 전에 생기거나 지워진 기록이 있는가다.
+// existed 는 t 에 있었는가다. 그 뒤에 생긴 기록이 커밋뿐이면 그때 이미 있었는지 알 수 없어 known 이 거짓이다.
 func (r *removed) existed(t time.Time) (yes, known bool) {
-	for _, e := range r.life {
-		if !e.at.Before(t) {
-			break
-		}
-		yes, known = e.born, true
+	i := 0
+	for ; i < len(r.life) && r.life[i].at.Before(t); i++ {
+		yes = r.life[i].born
 	}
-	return yes, known
+	if yes || i == len(r.life) || !r.life[i].born {
+		return yes, true
+	}
+	for ; i < len(r.life) && r.life[i].born; i++ {
+		if r.life[i].exact {
+			return false, true
+		}
+	}
+	return false, false
 }
 
 // end 는 마지막으로 지워진 시각이다. 원장의 줄과 커밋이 함께 있으면 앞의 것이다.
@@ -213,33 +263,23 @@ func blobs(ctx context.Context, home string, ids []string) (map[string][]byte, e
 	}
 }
 
-// exhume 는 이력에는 있고 지금은 없는 항목을 되살린다. 글을 읽을 수 없는 것은 뺀다.
-func exhume(ctx context.Context, home string, cs []change, rows []ledger.Row) (map[string]*removed, error) {
-	out := map[string]*removed{}
-	here := map[string]bool{}
+// exhume 는 이력에는 있고 지금은 없는 항목을 되살린다. lost 는 지워졌는데 글을 찾거나 읽을 수 없어 되살리지 못한 수다.
+func exhume(ctx context.Context, home string, cs []change, rows []ledger.Row, life map[string][]lifeEvent) (gone map[string]*removed, lost int, err error) {
+	out, rel := map[string]*removed{}, relations(rows)
+	for id := range life {
+		if !present(home, id) {
+			out[id] = &removed{life: life[id], rel: rel[id]}
+		}
+	}
 	var want []string
 	for _, c := range cs {
-		if _, ok := here[c.id]; !ok {
-			here[c.id] = present(home, c.id)
-		}
-		if here[c.id] {
-			continue
-		}
-		r := out[c.id]
-		if r == nil {
-			r = &removed{}
-			out[c.id] = r
-		}
-		if c.added || c.blob == "" {
-			r.life = append(r.life, lifeEvent{c.at, c.added})
-		}
-		if c.blob != "" {
+		if out[c.id] != nil && c.blob != "" {
 			want = append(want, c.blob)
 		}
 	}
 	text, err := blobs(ctx, home, want)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	for _, c := range cs {
 		if r, b := out[c.id], text[c.blob]; r != nil && b != nil {
@@ -248,26 +288,15 @@ func exhume(ctx context.Context, home string, cs []change, rows []ledger.Row) (m
 			}
 		}
 	}
-	for _, row := range rows {
-		added := row.Event == "add" && row.Moment == "added"
-		if !added && row.Event != "retire" || len(row.Injected) == 0 {
-			continue
-		}
-		if r := out[row.Injected[0].ID]; r != nil {
-			r.life = append(r.life, lifeEvent{parseTS(row.TS), added})
-		}
-	}
-	rel := relations(rows)
 	for id, r := range out {
 		if len(r.versions) == 0 {
 			delete(out, id)
+			lost++
 			continue
 		}
-		r.rel = rel[id]
-		slices.SortStableFunc(r.life, func(a, b lifeEvent) int { return a.at.Compare(b.at) })
 		slices.SortStableFunc(r.versions, func(a, b version) int { return a.at.Compare(b.at) })
 	}
-	return out, nil
+	return out, lost, nil
 }
 
 // removedIndex 는 지워진 항목만의 색인이다. 임시 폴더에 두고, 지금 항목과 같은 방법으로 찾는다.
@@ -310,16 +339,33 @@ func (x *removedIndex) close() {
 	_ = os.RemoveAll(x.dir)
 }
 
-// find 는 물음에 맞고 ok 인 지워진 항목을 위에서부터 removedTop 개까지 돌려준다.
+// find 는 물음에 맞고 ok 인 지워진 항목이다. 주제어가 맞은 것은 모두, 낱말 점수로만 잡힌 것은 위에서부터 removedTop 개까지다.
 func (x *removedIndex) find(cfg *config.Config, q lookup.Query, ok func(id string) bool) (ids []string, err error) {
 	if x == nil {
 		return nil, nil
 	}
+	about := map[string]bool{}
+	terms, err := x.ix.AboutMatches(q.Text)
+	if err != nil {
+		return nil, err
+	}
+	for _, m := range terms {
+		about[m.ID] = true
+	}
 	res, err := lookup.Find(x.ix, cfg, q)
+	if err != nil {
+		return nil, err
+	}
+	words := 0
 	for _, h := range res.Items {
-		if len(ids) < removedTop && ok(h.ID) {
+		switch {
+		case !ok(h.ID):
+		case about[h.ID]:
+			ids = append(ids, h.ID)
+		case words < removedTop:
+			words++
 			ids = append(ids, h.ID)
 		}
 	}
-	return ids, err
+	return ids, nil
 }

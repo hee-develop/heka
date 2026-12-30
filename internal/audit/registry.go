@@ -18,6 +18,8 @@ import (
 type registry struct {
 	exact, by map[string]time.Time
 	gone      map[string]*removed
+	gaps      map[string][]gap // 지금 있는 항목이 지워져 있던 동안
+	lost      int              // 지워졌는데 되살리지 못한 항목의 수
 	err       error
 }
 
@@ -41,7 +43,16 @@ func newRegistry(home string, rows []ledger.Row) registry {
 			earliest(r.by, c.id, c.at)
 		}
 	}
-	r.gone, r.err = exhume(ctx, home, cs, rows)
+	life := lives(cs, rows)
+	if r.gone, r.lost, r.err = exhume(ctx, home, cs, rows, life); r.err != nil {
+		return r
+	}
+	r.gaps = map[string][]gap{}
+	for id, l := range life {
+		if g := gaps(l); r.gone[id] == nil && len(g) > 0 {
+			r.gaps[id] = g
+		}
+	}
 	return r
 }
 
@@ -57,8 +68,29 @@ func (r registry) final(id string) string {
 	return id
 }
 
-// before 는 항목이 t 전에 등록돼 있었는가다. 알 수 없으면 known 이 거짓이다.
+// removal 은 지워진 항목의 내용이 어떻게 됐는가다. 지워지지 않았으면 빈 값이다.
+// 합쳐진 항목이 다시 버려졌으면 그 내용도 버려진 것이다.
+func (r registry) removal(id string) string {
+	if r.gone[id] == nil {
+		return ""
+	}
+	switch g := r.gone[r.final(id)]; {
+	case g == nil:
+		return ledger.RemovedMerged
+	case g.rel.into == "":
+		return ledger.RemovedUnknown
+	}
+	return ledger.RemovedReplaced
+}
+
+// before 는 항목이 t 전에 등록돼 있었는가다. 지워져 있던 동안이면 아니다. 알 수 없으면 known 이 거짓이다.
 func (r registry) before(id string, t time.Time) (yes, known bool) {
+	if g := r.gone[id]; g != nil {
+		return g.existed(t)
+	}
+	if slices.ContainsFunc(r.gaps[id], func(g gap) bool { return !t.Before(g.from) && t.Before(g.to) }) {
+		return false, true
+	}
 	if by, ok := r.by[id]; ok && by.Before(t) {
 		return true, true
 	}

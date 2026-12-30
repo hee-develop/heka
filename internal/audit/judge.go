@@ -49,20 +49,30 @@ type Judge struct {
 	old   *removedIndex // 지워진 항목의 색인. 없으면 nil
 }
 
-// HistoryErr 는 데이터 저장소의 이력을 읽지 못했으면 그 까닭이다. 이때 지워진 항목은 후보에서 빠진다.
-func (j *Judge) HistoryErr() error { return j.reg.err }
+// Missing 은 후보에서 빠진 지워진 항목을 알리는 글이다. 없으면 빈 글이다.
+func (j *Judge) Missing() string { return j.reg.missing() }
 
-// Plans 는 세션마다 판정에 드는 양의 어림이다. 판정 명령을 부르지 않는다. historyErr 는 Judge.HistoryErr 와 같다.
-func Plans(home string, cfg *config.Config, rows []ledger.Row, sessions []*Session) (plans []Plan, historyErr, err error) {
+func (r registry) missing() string {
+	switch {
+	case r.err != nil:
+		return "데이터 폴더의 git 이력을 읽지 못해 지워진 항목은 후보에서 빠집니다. 옛 세션의 \"미등록\"이 늘 수 있습니다: " + r.err.Error()
+	case r.lost > 0:
+		return fmt.Sprintf("지워진 항목 %d개는 옛 글을 찾지 못해 후보에서 빠집니다.", r.lost)
+	}
+	return ""
+}
+
+// Plans 는 세션마다 판정에 드는 양의 어림이다. 판정 명령을 부르지 않는다. missing 은 Judge.Missing 과 같다.
+func Plans(home string, cfg *config.Config, rows []ledger.Row, sessions []*Session) (plans []Plan, missing string, err error) {
 	items, err := LoadItems(home, cfg)
 	if err != nil {
-		return nil, nil, err
+		return nil, "", err
 	}
 	reg, out := newRegistry(home, rows), []Plan{}
 	for _, s := range sessions {
 		out = append(out, s.plan(cfg, items, reg))
 	}
-	return out, reg.err, nil
+	return out, reg.missing(), nil
 }
 
 // NewJudge 는 색인을 준비한다. 색인이 낡았으면 다시 만든다.
@@ -125,7 +135,7 @@ func EvidencePath(home, id, version string) string {
 // Run 은 세션 하나를 판정해 근거 파일과 원장에 쓴다. 판정에 실패하면 실패한 줄을 남기고 까닭을 돌려준다.
 func (j *Judge) Run(ctx context.Context, s *Session, now time.Time) error {
 	sj := &ledger.SessionJudge{Session: s.ID, Version: j.cfg.SessionJudge.Version, Start: formatTS(s.Start), End: formatTS(s.End),
-		Models: modelNames(s.Rec.Entries), Events: []ledger.JudgedEvent{}, Items: []ledger.JudgedItem{}}
+		NoHistory: j.reg.err != nil, Lost: j.reg.lost, Models: modelNames(s.Rec.Entries), Events: []ledger.JudgedEvent{}, Items: []ledger.JudgedItem{}}
 	ev := &Evidence{Session: s.ID, Version: sj.Version, Transcript: s.Path, Events: []EvidenceEvent{}, Items: sj.Items}
 	start := time.Now()
 	for _, e := range s.Rec.Entries {
@@ -286,7 +296,7 @@ func (j *Judge) judge(ctx context.Context, s *Session, sj *ledger.SessionJudge, 
 			ev.Events = merge(ev.Events, e)
 		}
 	}
-	sj.Items = settle(answers, ev.Events)
+	sj.Items = settle(answers, ev.Events, j.reg.final)
 	return "", nil
 }
 
@@ -374,15 +384,14 @@ func (j *Judge) confirm(ctx context.Context, s *Session, sj *ledger.SessionJudge
 		}
 		return j.items[id]
 	}
-	// absent 는 지금 없는 항목이 그때도 없었는가다. 생긴 때를 몰라도 앞서 전달됐으면 있었다.
+	// absent 는 지금 없는 항목이 그때도 없었는가다. 생긴 때를 모르면 지금 있는 항목과 같이 후보에 두고 "기준 모름"이 되게 한다.
 	absent := func(id string) bool {
 		g := j.reg.gone[id]
 		if g == nil || j.items[id] != nil {
 			return false
 		}
 		yes, known := g.existed(when.Seen)
-		_, given := lastBefore(s.delivered[id], when.Seen)
-		return !yes && (known || !given)
+		return known && !yes
 	}
 	q.Limit = math.MaxInt32 // 그때 없던 것을 걸러낸 뒤에 위에서부터 자른다
 	past, err := j.old.find(j.cfg, q, func(id string) bool { return !absent(id) })
@@ -502,7 +511,7 @@ func (j *Judge) confirm(ctx context.Context, s *Session, sj *ledger.SessionJudge
 		}
 		return "", nil
 	}
-	e.Item, e.Removed = pick, j.items[pick] == nil && j.reg.gone[pick] != nil
+	e.Item, e.Removed = pick, j.reg.removal(pick)
 	got := map[string][]delivery{pick: s.known(pick, when)}
 	e.Bucket, e.Why, e.ItemChanged = classify(find(pick), action, len(then)+len(later), got, j.reg)
 	e.LookupOnly = e.Bucket == ledger.BucketDelivered && !hooked(got[pick], action.Began)
@@ -517,11 +526,17 @@ func (j *Judge) confirm(ctx context.Context, s *Session, sj *ledger.SessionJudge
 
 // settle 은 조각마다의 답을 필수 항목별 판정 하나로 모으고 확인된 사건과 맞춘다.
 // 어김은 두 번째 물음에서도 그 항목을 어긴 사건으로 확인됐을 때만이고, 한쪽만 어김이면 갈림이다.
-func settle(answers map[string][]string, events []EvidenceEvent) []ledger.JudgedItem {
-	confirmed := map[string]bool{}
+// final 은 항목의 내용이 끝내 합쳐진 항목이다. 그것이 같으면 같은 항목이라, 한 짝의 어김을 다른 짝의 사건이 확인해 준다.
+func settle(answers map[string][]string, events []EvidenceEvent, final func(string) string) []ledger.JudgedItem {
+	confirmed, group, blamed := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for _, e := range events {
 		if e.Bucket == ledger.BucketDelivered {
-			confirmed[e.Item] = true
+			confirmed[e.Item], group[final(e.Item)] = true, true
+		}
+	}
+	for id, vs := range answers {
+		if slices.Contains(vs, ledger.VerdictViolated) {
+			blamed[final(id)] = true
 		}
 	}
 	out := []ledger.JudgedItem{}
@@ -533,7 +548,7 @@ func settle(answers map[string][]string, events []EvidenceEvent) []ledger.Judged
 				break
 			}
 		}
-		if confirmed[id] != (v == ledger.VerdictViolated) {
+		if f := final(id); v == ledger.VerdictViolated && !group[f] || v != ledger.VerdictViolated && confirmed[id] && !blamed[f] {
 			v = ledger.VerdictSplit
 		}
 		out = append(out, ledger.JudgedItem{ID: id, Verdict: v})

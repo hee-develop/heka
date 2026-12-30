@@ -80,46 +80,47 @@ func (c counts) text(names [][2]string) string {
 // 사건은 그 사건의 시각으로, 필수 항목의 판정은 세션이 끝난 시각으로 기간에 넣는다.
 // 세션은 활동한 기간마다 센다. 그래서 기간을 넘는 세션이 있으면 기간별 세션 수의 합은 전체보다 크다.
 type Bucket struct {
-	Label          string   `json:"label"`
-	Targets        int      `json:"targets"`               // 대상 세션
-	Judged         int      `json:"judged"`                // 그중 판정한 세션
-	Unreadable     int      `json:"unreadable"`            // 그중 기록을 읽지 못한 세션
-	OnePrompt      int      `json:"unreadable_one_prompt"` // unreadable 가운데 프롬프트가 한 번 이하인 것. 자동 실행이 섞였을 수 있다
-	Coverage       int      `json:"coverage_percent"`
-	Failed         int      `json:"failed"` // 마지막 시도가 실패해 다시 해야 하는 세션
-	Delivered      int      `json:"delivered"`
-	Changed        int      `json:"delivered_changed"`     // delivered 가운데 전달한 뒤에 항목 파일이 바뀐 것
-	LookupOnly     int      `json:"delivered_lookup_only"` // delivered 가운데 훅이 넣은 적 없이 조회로만 본 것
-	NotDelivered   int      `json:"not_delivered"`
-	Unregistered   int      `json:"unregistered"`
-	NoCandidate    int      `json:"unregistered_no_candidate"` // unregistered 가운데 견줄 후보가 하나도 없던 것
-	NoneMatched    int      `json:"unregistered_none_matched"` // unregistered 가운데 후보가 모두 아니라고 한 것
-	TimeUnknown    int      `json:"time_unknown"`
-	NoAction       int      `json:"time_unknown_no_action"` // time_unknown 가운데 잘못한 행동을 가리키지 못한 것
-	LateAction     int      `json:"late_action"`            // 찾은 것(사건과 불일치) 가운데 교정을 보낸 뒤에 시작한 행동을 가리켜 그 지목을 무효로 한 것
-	UnseenAction   int      `json:"unseen_action"`          // 찾은 것 가운데 되감기로 갈라진 다른 가지의 행동을 가리켜 그 지목을 무효로 한 것
-	UnseenDelivery int      `json:"unseen_delivery"`        // not_delivered 가운데 되감아 버린 가지에서만 전달된 것
-	Disputed       int      `json:"disputed"`
-	FirstMissed    int      `json:"disputed_first_missed"`                // disputed 가운데 1차가 놓친 전달된 항목을 2차가 고른 것
-	DisputedBy     counts   `json:"disputed_by,omitempty"`                // disputed 의 까닭 → 수
-	NotFor         counts   `json:"disputed_not_applicable_by,omitempty"` // disputed 가운데 2차가 1차의 항목을 적용 대상이 아니라고 본 것: 무엇 때문인가 → 수
-	DisputedRate   int      `json:"disputed_percent"`                     // 찾은 것(사건과 불일치) 가운데 불일치
-	Incidents      int      `json:"incidents"`                            // 세 갈래와 기준 모름의 합. 불일치는 넣지 않는다
-	PerSession     float64  `json:"incidents_per_session"`
-	Corrections    int      `json:"user_corrections"`      // incidents 가운데 사용자 교정
-	Violations     int      `json:"rule_violations"`       // incidents 가운데 알려진 규칙 위반
-	Both           int      `json:"also_violation"`        // 사용자 교정 가운데 위반으로도 잡힌 것
-	Unmerged       int      `json:"same_action_unmerged"`  // 교정과 위반이 함께 남은 행동의 수. 한쪽에 항목이 없어 합치지 못한 것이라, 같은 잘못이 두 건일 수 있다
-	FirstVoid      int      `json:"first_void"`            // 찾은 것(사건과 불일치) 가운데 1차의 항목 선택이 무효라 2차의 답을 쓴 것
-	VoidRemoved    int      `json:"first_void_removed"`    // first_void 가운데 그 행동 전에 지워진 항목을 고른 것
-	Removed        int      `json:"removed_item"`          // incidents 가운데 다루는 항목이 판정할 때 이미 지워져 있던 것
-	VoidLater      int      `json:"first_void_later"`      // first_void 가운데 그 행동 뒤에 등록된 항목을 고른 것
-	Unfit          int      `json:"unfit_candidates"`      // 조건이 맞지 않아 2차 후보에서 뺀 항목. 찾은 것마다 센 합이다
-	OutOfScope     int      `json:"out_of_scope"`          // 적용 대상이 아닌 모델(설정의 model_scope)의 사건. 위의 어느 수에도 들지 않는다
-	OutDisputed    int      `json:"out_of_scope_disputed"` // 같은 까닭으로 뺀 불일치
-	OutItems       int      `json:"out_of_scope_items"`    // 같은 까닭으로 뺀 필수 항목 판정
-	ScopeUnknown   int      `json:"scope_model_unknown"`   // model_scope 가 있는데 모델이나 고른 항목을 몰라 가리지 못하고 센 사건과 불일치
-	Items          Verdicts `json:"items"`
+	Label          string            `json:"label"`
+	Targets        int               `json:"targets"`               // 대상 세션
+	Judged         int               `json:"judged"`                // 그중 판정한 세션
+	Unreadable     int               `json:"unreadable"`            // 그중 기록을 읽지 못한 세션
+	OnePrompt      int               `json:"unreadable_one_prompt"` // unreadable 가운데 프롬프트가 한 번 이하인 것. 자동 실행이 섞였을 수 있다
+	Coverage       int               `json:"coverage_percent"`
+	Failed         int               `json:"failed"` // 마지막 시도가 실패해 다시 해야 하는 세션
+	Delivered      int               `json:"delivered"`
+	Changed        int               `json:"delivered_changed"`     // delivered 가운데 전달한 뒤에 항목 파일이 바뀐 것
+	LookupOnly     int               `json:"delivered_lookup_only"` // delivered 가운데 훅이 넣은 적 없이 조회로만 본 것
+	NotDelivered   int               `json:"not_delivered"`
+	Unregistered   int               `json:"unregistered"`
+	NoCandidate    int               `json:"unregistered_no_candidate"` // unregistered 가운데 견줄 후보가 하나도 없던 것
+	NoneMatched    int               `json:"unregistered_none_matched"` // unregistered 가운데 후보가 모두 아니라고 한 것
+	TimeUnknown    int               `json:"time_unknown"`
+	NoAction       int               `json:"time_unknown_no_action"` // time_unknown 가운데 잘못한 행동을 가리키지 못한 것
+	LateAction     int               `json:"late_action"`            // 찾은 것(사건과 불일치) 가운데 교정을 보낸 뒤에 시작한 행동을 가리켜 그 지목을 무효로 한 것
+	UnseenAction   int               `json:"unseen_action"`          // 찾은 것 가운데 되감기로 갈라진 다른 가지의 행동을 가리켜 그 지목을 무효로 한 것
+	UnseenDelivery int               `json:"unseen_delivery"`        // not_delivered 가운데 되감아 버린 가지에서만 전달된 것
+	Disputed       int               `json:"disputed"`
+	FirstMissed    int               `json:"disputed_first_missed"`                // disputed 가운데 1차가 놓친 전달된 항목을 2차가 고른 것
+	DisputedBy     counts            `json:"disputed_by,omitempty"`                // disputed 의 까닭 → 수
+	NotFor         counts            `json:"disputed_not_applicable_by,omitempty"` // disputed 가운데 2차가 1차의 항목을 적용 대상이 아니라고 본 것: 무엇 때문인가 → 수
+	DisputedRate   int               `json:"disputed_percent"`                     // 찾은 것(사건과 불일치) 가운데 불일치
+	Incidents      int               `json:"incidents"`                            // 세 갈래와 기준 모름의 합. 불일치는 넣지 않는다
+	PerSession     float64           `json:"incidents_per_session"`
+	Corrections    int               `json:"user_corrections"`          // incidents 가운데 사용자 교정
+	Violations     int               `json:"rule_violations"`           // incidents 가운데 알려진 규칙 위반
+	Both           int               `json:"also_violation"`            // 사용자 교정 가운데 위반으로도 잡힌 것
+	Unmerged       int               `json:"same_action_unmerged"`      // 교정과 위반이 함께 남은 행동의 수. 한쪽에 항목이 없어 합치지 못한 것이라, 같은 잘못이 두 건일 수 있다
+	FirstVoid      int               `json:"first_void"`                // 찾은 것(사건과 불일치) 가운데 1차의 항목 선택이 무효라 2차의 답을 쓴 것
+	VoidRemoved    int               `json:"first_void_removed"`        // first_void 가운데 그 행동 전에 지워진 항목을 고른 것
+	Removed        int               `json:"removed_item"`              // incidents 가운데 다루는 항목이 판정할 때 이미 지워져 있던 것
+	RemovedBy      map[string]counts `json:"removed_item_by,omitempty"` // removed_item 을 지워진 항목이 어떻게 됐는가 → 갈래 → 수로 나눈 것
+	VoidLater      int               `json:"first_void_later"`          // first_void 가운데 그 행동 뒤에 등록된 항목을 고른 것
+	Unfit          int               `json:"unfit_candidates"`          // 조건이 맞지 않아 2차 후보에서 뺀 항목. 찾은 것마다 센 합이다
+	OutOfScope     int               `json:"out_of_scope"`              // 적용 대상이 아닌 모델(설정의 model_scope)의 사건. 위의 어느 수에도 들지 않는다
+	OutDisputed    int               `json:"out_of_scope_disputed"`     // 같은 까닭으로 뺀 불일치
+	OutItems       int               `json:"out_of_scope_items"`        // 같은 까닭으로 뺀 필수 항목 판정
+	ScopeUnknown   int               `json:"scope_model_unknown"`       // model_scope 가 있는데 모델이나 고른 항목을 몰라 가리지 못하고 센 사건과 불일치
+	Items          Verdicts          `json:"items"`
 }
 
 func (b *Bucket) event(e ledger.JudgedEvent) {
@@ -178,8 +179,14 @@ func (b *Bucket) event(e ledger.JudgedEvent) {
 		return
 	}
 	b.Incidents++
-	if e.Removed {
+	if e.Removed != "" {
 		b.Removed++
+		if b.RemovedBy == nil {
+			b.RemovedBy = map[string]counts{}
+		}
+		c := b.RemovedBy[e.Removed]
+		c.add(e.Bucket)
+		b.RemovedBy[e.Removed] = c
 	}
 	if e.AlsoViolation {
 		b.Both++
@@ -189,6 +196,24 @@ func (b *Bucket) event(e ledger.JudgedEvent) {
 	} else {
 		b.Violations++
 	}
+}
+
+// removedText 는 지워진 항목이 다루는 사건을 그 항목이 어떻게 됐는가와 갈래로 나눠 적는다.
+func (b *Bucket) removedText() string {
+	if b.Removed == 0 {
+		return ""
+	}
+	var out []string
+	for _, k := range [][2]string{{ledger.RemovedMerged, "합쳐짐"}, {ledger.RemovedReplaced, "대체됨"}, {ledger.RemovedUnknown, "관계 모름"}} {
+		if c := b.RemovedBy[k[0]]; len(c) > 0 {
+			n := 0
+			for _, x := range c {
+				n += x
+			}
+			out = append(out, fmt.Sprintf("%s %d(%s)", k[1], n, c.text([][2]string{{ledger.BucketDelivered, "전달됐는데 위반"}, {ledger.BucketNotDelivered, "있는데 전달 안 됨"}, {ledger.BucketUnregistered, "미등록"}, {ledger.BucketTimeUnknown, "기준 모름"}})))
+		}
+	}
+	return ". " + strings.Join(out, ", ") + ". 갈래의 수에 들어 있다. 대체된 항목은 내용이 틀려 버린 것일 수 있다"
 }
 
 // leaveOut 은 적용 대상이 아닌 모델의 것을 센다.
@@ -240,24 +265,26 @@ type Outside struct {
 
 // Report 는 집계 결과다. Zone 은 날짜를 묶은 시간대다.
 type Report struct {
-	Zone     string              `json:"zone"`
-	Since    string              `json:"since,omitempty"`
-	Until    string              `json:"until,omitempty"`
-	Warnings []string            `json:"warnings"`
-	Total    Bucket              `json:"total"`
-	By       string              `json:"by,omitempty"`
-	Periods  []Bucket            `json:"periods,omitempty"`
-	Split    string              `json:"split,omitempty"`
-	Halves   []Bucket            `json:"halves,omitempty"`
-	Items    []ItemCount         `json:"items"`
-	Versions map[int]int         `json:"versions"`               // 판 → 그 판으로 센 세션 수
-	Stale    int                 `json:"stale"`                  // 판정 뒤에 늘어났거나 옛 판이라 다시 판정할 세션
-	Scope    []config.ModelScope `json:"model_scope,omitempty"`  // 이 집계에 쓴 설정
-	Out      []OutOfScope        `json:"out_of_scope,omitempty"` // 적용 대상이 아닌 모델이라 뺀 것을 항목마다
-	Failures []Failure           `json:"failures"`
-	Median   int                 `json:"judged_median_chars"` // 판정한 세션의 기록 글자 수의 중앙값
-	Outside  Outside             `json:"outside_range"`
-	Excluded Excluded            `json:"excluded"`
+	Zone      string              `json:"zone"`
+	Since     string              `json:"since,omitempty"`
+	Until     string              `json:"until,omitempty"`
+	Warnings  []string            `json:"warnings"`
+	Total     Bucket              `json:"total"`
+	By        string              `json:"by,omitempty"`
+	Periods   []Bucket            `json:"periods,omitempty"`
+	Split     string              `json:"split,omitempty"`
+	Halves    []Bucket            `json:"halves,omitempty"`
+	Items     []ItemCount         `json:"items"`
+	Versions  map[int]int         `json:"versions"`               // 판 → 그 판으로 센 세션 수
+	Stale     int                 `json:"stale"`                  // 판정 뒤에 늘어났거나 옛 판이라 다시 판정할 세션
+	Scope     []config.ModelScope `json:"model_scope,omitempty"`  // 이 집계에 쓴 설정
+	Out       []OutOfScope        `json:"out_of_scope,omitempty"` // 적용 대상이 아닌 모델이라 뺀 것을 항목마다
+	Failures  []Failure           `json:"failures"`
+	Median    int                 `json:"judged_median_chars"`    // 판정한 세션의 기록 글자 수의 중앙값
+	NoHistory int                 `json:"judged_without_history"` // 데이터 폴더의 이력을 읽지 못한 채 판정한 세션
+	Lost      int                 `json:"removed_lost"`           // 판정할 때 옛 글을 찾지 못해 후보에서 빠진 지워진 항목. 세션마다의 수 가운데 가장 큰 것
+	Outside   Outside             `json:"outside_range"`
+	Excluded  Excluded            `json:"excluded"`
 }
 
 // Options 는 집계를 나누는 법이다. By 는 day|week 또는 빈 값, Split 은 YYYY-MM-DD 또는 빈 값이다.
@@ -406,6 +433,10 @@ func Aggregate(sc Scanned, o Options) Report {
 			continue
 		}
 		r.Versions[s.Judged.Version]++
+		r.Lost = max(r.Lost, s.Judged.Lost)
+		if s.Judged.NoHistory {
+			r.NoHistory++
+		}
 		judgedChars = append(judgedChars, s.Judged.Chars)
 		seen = append(seen, s.models()...)
 		var mine []ledger.JudgedEvent
@@ -577,6 +608,12 @@ func (r *Report) warn(o Options) {
 	if t.DisputedRate >= disputedWarn && t.Incidents+t.Disputed >= disputedLeast {
 		add("두 번 물은 답이 갈린 비율이 높습니다: 찾은 %d건 가운데 %d건(%d%%). 사건 수를 믿기 전에 근거 파일을 보세요.", t.Incidents+t.Disputed, t.Disputed, t.DisputedRate)
 	}
+	if r.NoHistory > 0 {
+		add("%d개 세션은 데이터 폴더의 git 이력을 읽지 못한 채 판정했습니다. 그때 있다가 지워진 항목이 후보에서 빠져 \"미등록\"이 부풀었을 수 있습니다.", r.NoHistory)
+	}
+	if r.Lost > 0 {
+		add("지워진 항목 %d개는 옛 글을 찾지 못해 후보에서 빠졌습니다. 그 항목이 다루던 사건은 \"미등록\"으로 세였을 수 있습니다.", r.Lost)
+	}
 	if len(r.Versions) > 1 {
 		add("서로 다른 판으로 판정한 세션이 섞여 있어 앞뒤를 견주기 어렵습니다. --rejudge 로 다시 판정하세요.")
 	} else if n := len(r.Versions); n == 1 && r.Versions[o.Version] == 0 {
@@ -646,7 +683,7 @@ func (r Report) Text() string {
 		fmt.Fprintf(&b, "- 불일치의 까닭: %s\n", why)
 	}
 	fmt.Fprintf(&b, "- 1차 선택 무효 %d: 그 행동 뒤에 등록된 항목을 고름 %d, 그 행동 전에 지워진 항목을 고름 %d, 조건이 맞지 않는 항목을 고름 %d. 2차의 답을 썼다\n", t.FirstVoid, t.VoidLater, t.VoidRemoved, t.FirstVoid-t.VoidLater-t.VoidRemoved)
-	fmt.Fprintf(&b, "- 지금은 지워진 항목이 다루는 사건: %d. 그 행동 때는 있던 항목이다\n", t.Removed)
+	fmt.Fprintf(&b, "- 지금은 지워진 항목이 다루는 사건: %d%s\n", t.Removed, t.removedText())
 	fmt.Fprintf(&b, "- 조건이 맞지 않아 후보에서 뺀 항목 %d (찾은 것마다 센 합)\n", t.Unfit)
 	fmt.Fprintf(&b, "- 전달됐는데 위반 %d 가운데 전달 뒤 항목이 바뀐 것: %d\n", t.Delivered, t.Changed)
 	fmt.Fprintf(&b, "- 전달됐는데 위반 %d 가운데 훅이 넣은 적 없이 조회로만 본 것: %d\n", t.Delivered, t.LookupOnly)

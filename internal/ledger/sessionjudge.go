@@ -49,6 +49,13 @@ const (
 	VoidNotApplicable   = "not_applicable"   // 범위·저장소·에이전트 조건이 맞지 않는 항목
 )
 
+// 지워진 항목의 내용이 어떻게 됐는가다.
+const (
+	RemovedMerged   = "merged"   // 다른 항목에 합쳐져 살아 있음
+	RemovedReplaced = "replaced" // 검토에서 버려지고 다른 항목이 남음. 내용이 틀려서 버린 것일 수 있다
+	RemovedUnknown  = "unknown"
+)
+
 // 사건의 종류다.
 const (
 	KindUserCorrection = "user_correction" // 사용자가 에이전트의 잘못을 고쳐 줌
@@ -83,7 +90,7 @@ type JudgedEvent struct {
 	LateAction     bool     `json:"late_action,omitempty"`      // 교정을 보낸 뒤에 시작한 행동을 1차가 가리켜, 행동을 모르는 것으로 둠
 	UnseenAction   bool     `json:"unseen_action,omitempty"`    // 1차가 다른 가지의 행동을 가리켜, 행동을 모르는 것으로 둠
 	UnseenDelivery bool     `json:"unseen_delivery,omitempty"`  // 항목이 되감아 버린 가지에서만 전달돼, 전달된 것으로 세지 않음
-	Removed        bool     `json:"item_removed,omitempty"`     // 사건을 다루는 항목이 판정할 때 이미 지워져 있었음
+	Removed        string   `json:"item_removed,omitempty"`     // 사건을 다루는 항목이 판정할 때 이미 지워져 있었으면 그 내용이 어떻게 됐는가(Removed 값). 있으면 빈 값
 	LookupOnly     bool     `json:"lookup_only,omitempty"`      // 전달됐는데 위반인데, 훅이 넣은 적 없이 에이전트가 조회로만 봄
 	ItemChanged    bool     `json:"item_changed,omitempty"`     // 전달한 뒤에 항목 파일이 바뀜. 전달한 글이 지금 글과 다를 수 있다
 }
@@ -97,16 +104,18 @@ type JudgedItem struct {
 // SessionJudge 는 세션 하나의 판정이다. 세션 id 를 Row.Session 이 아니라 여기에 두는 것은,
 // 판정한 시각이 그 세션의 활동으로 세이지 않게 하려는 것이다.
 type SessionJudge struct {
-	Session string        `json:"session"`
-	Agent   string        `json:"agent,omitempty"` // 비면 본체. 지금은 본체만 판정한다
-	Version int           `json:"version"`
-	Start   string        `json:"start"` // 세션 기록의 첫 토막과 마지막 토막의 시각
-	End     string        `json:"end"`
-	Chars   int           `json:"chars"` // 세션 기록의 글자 수
-	Calls   int           `json:"calls"`
-	MS      int64         `json:"ms"`
-	Failed  string        `json:"failed,omitempty"` // timeout|command|answer|search|write|read. 비면 성공. read 는 세션 기록을 읽지 못해 묻지도 못한 것이다
-	Models  []string      `json:"models,omitempty"` // 본체의 모델들. 이 칸이 없던 때의 줄은 빈다
-	Events  []JudgedEvent `json:"events"`
-	Items   []JudgedItem  `json:"items"`
+	Session   string        `json:"session"`
+	Agent     string        `json:"agent,omitempty"` // 비면 본체. 지금은 본체만 판정한다
+	Version   int           `json:"version"`
+	Start     string        `json:"start"` // 세션 기록의 첫 토막과 마지막 토막의 시각
+	End       string        `json:"end"`
+	Chars     int           `json:"chars"` // 세션 기록의 글자 수
+	Calls     int           `json:"calls"`
+	MS        int64         `json:"ms"`
+	Failed    string        `json:"failed,omitempty"`       // timeout|command|answer|search|write|read. 비면 성공. read 는 세션 기록을 읽지 못해 묻지도 못한 것이다
+	NoHistory bool          `json:"no_history,omitempty"`   // 데이터 폴더의 git 이력을 읽지 못해 지워진 항목 없이 판정함
+	Lost      int           `json:"removed_lost,omitempty"` // 옛 글을 찾지 못해 후보에서 빠진 지워진 항목의 수
+	Models    []string      `json:"models,omitempty"`       // 본체의 모델들. 이 칸이 없던 때의 줄은 빈다
+	Events    []JudgedEvent `json:"events"`
+	Items     []JudgedItem  `json:"items"`
 }

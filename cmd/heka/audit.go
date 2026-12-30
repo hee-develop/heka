@@ -59,10 +59,10 @@ func aggregate(home string, cfg *config.Config, rows []ledger.Row, sc audit.Scan
 	return audit.Aggregate(sc, o)
 }
 
-// noHistory 는 데이터 저장소의 이력을 읽지 못했음을 알린다. 판정은 지금 있는 항목만으로 계속한다.
-func noHistory(stderr io.Writer, err error) {
-	if err != nil {
-		fmt.Fprintln(stderr, "heka judge-sessions: 데이터 폴더의 git 이력을 읽지 못해 지워진 항목은 후보에서 빠집니다. 옛 세션의 \"미등록\"이 늘 수 있습니다:", err)
+// noteMissing 은 지워진 항목이 후보에서 빠졌음을 알린다. 판정은 되살린 것과 지금 있는 항목으로 계속한다.
+func noteMissing(stderr io.Writer, missing string) {
+	if missing != "" {
+		fmt.Fprintln(stderr, "heka judge-sessions:", missing)
 	}
 }
 
@@ -181,11 +181,11 @@ func runJudgeSessions(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	if dry {
-		plans, herr, err := audit.Plans(home, cfg, rows, todo)
+		plans, missing, err := audit.Plans(home, cfg, rows, todo)
 		if err != nil {
 			return fail(err)
 		}
-		noHistory(stderr, herr)
+		noteMissing(stderr, missing)
 		d := dryRun{Targets: len(sc.Sessions), Pending: len(todo), Held: held, Limit: limit, Excluded: sc.Excluded, Sessions: plans}
 		d.Zone = audit.Aggregate(sc, audit.Options{}).Zone
 		for _, s := range sc.Sessions {
@@ -235,7 +235,7 @@ func runJudgeSessions(args []string, stdout, stderr io.Writer) int {
 			return fail(err)
 		}
 		defer j.Close()
-		noHistory(stderr, j.HistoryErr())
+		noteMissing(stderr, j.Missing())
 		for _, s := range todo {
 			if err := j.Run(context.Background(), s, time.Now()); err != nil {
 				failed++

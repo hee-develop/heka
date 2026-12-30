@@ -26,16 +26,16 @@ func TestMergedFollowsTheChain(t *testing.T) {
 	}
 }
 
-// 지웠다가 다시 만든 항목은 그 사이에는 없었다.
+// 원장의 줄 앞에는 없었던 것이 확실하고, 커밋 앞에는 있었는지 모른다.
 func TestRemovedLives(t *testing.T) {
 	at := func(d int) time.Time { return time.Date(2026, 12, d, 0, 0, 0, 0, time.UTC) }
-	r := &removed{life: []lifeEvent{{at(2), true}, {at(4), false}, {at(6), true}, {at(8), false}, {at(9), false}}}
+	r := &removed{life: []lifeEvent{{at(2), true, true}, {at(4), false, true}, {at(6), true, false}, {at(8), false, true}, {at(9), false, false}}}
 	got := ""
 	for _, d := range []int{1, 3, 5, 7, 10} {
 		yes, known := r.existed(at(d))
 		got += fmt.Sprint(yes, known, " ")
 	}
-	if want := "false false true true false true true true false true "; got != want {
+	if want := "false true true true false false true true false true "; got != want {
 		t.Errorf("있던 때 = %s", got)
 	}
 	if !r.end().Equal(at(8)) {

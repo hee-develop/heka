@@ -60,6 +60,9 @@ func (s *Session) times(reg registry, id string) string {
 	if g := reg.gone[id]; g != nil {
 		gone = g.note()
 	}
+	for _, g := range reg.gaps[id] {
+		gone += "  없던 때: " + clock(g.from) + " 부터 " + clock(g.to) + " 까지\n"
+	}
 	return "  등록: " + reg.when(id) + "\n" + gone + "  전달: " + at + "\n"
 }
 

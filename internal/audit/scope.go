@@ -42,6 +42,12 @@ func (m modelScope) at(id string) ([]string, bool) {
 	return g, ok
 }
 
+// about 은 사건이 그 항목이나, 합쳐져 같은 항목이 된 짝의 것인가다.
+func (m modelScope) about(e ledger.JudgedEvent, id string) bool {
+	last := func(x string) string { return cmp.Or(m.merged[x], x) }
+	return slices.ContainsFunc(picks(e), func(x string) bool { return last(x) == last(id) })
+}
+
 func (m modelScope) of(id, model string) scoping {
 	globs, ok := m.at(id)
 	switch {
@@ -81,7 +87,7 @@ func (m modelScope) item(s *Session, it ledger.JudgedItem) scoping {
 	}
 	names := s.models()
 	if len(names) == 0 || slices.ContainsFunc(s.Judged.Events, func(e ledger.JudgedEvent) bool {
-		return slices.Contains(picks(e), it.ID) && m.of(it.ID, s.model(e)) == scopeUnknown
+		return m.about(e, it.ID) && m.of(it.ID, s.model(e)) == scopeUnknown
 	}) {
 		return scopeUnknown
 	}
@@ -94,7 +100,7 @@ func (m modelScope) item(s *Session, it ledger.JudgedItem) scoping {
 	for _, bucket := range []string{ledger.BucketDelivered, ledger.BucketDisputed} {
 		out, found := scopeOut, false
 		for _, e := range s.Judged.Events {
-			if e.Bucket == bucket && slices.Contains(picks(e), it.ID) {
+			if e.Bucket == bucket && m.about(e, it.ID) {
 				out, found = min(out, m.of(it.ID, s.model(e))), true
 			}
 		}

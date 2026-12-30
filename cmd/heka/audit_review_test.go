@@ -305,6 +305,8 @@ func TestSharedMessagesUseBothSessionsLedger(t *testing.T) {
 func TestFailureAfterSuccessIsNotPending(t *testing.T) {
 	h := newAuditHome(t, "")
 	h.simple("s1", "2026-12-01")
+	h.item("any-rule", "글", false)
+	h.commit("2026-11-25T00:00:00Z") // 이력이 없다는 경고와 섞이지 않게 한다
 	runCmd("judge-sessions")
 	h.rows(`{"ts":"2026-12-05T00:00:00.000Z","event":"session_judge","moment":"judge-sessions","session_judge":{"session":"s1","version":1,"failed":"timeout"}}`)
 	r := h.raw()

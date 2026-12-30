@@ -38,6 +38,9 @@ func (h auditHome) remove(ts, id, decision, into string) {
 		{TS: ts, Event: "retire", Moment: "retire", Reason: "사유", Injected: []ledger.Injected{{ID: id}}},
 		{TS: ts, Event: "review", Moment: decision, Reason: decision, Injected: pair},
 	} {
+		if r.Moment == "" {
+			continue // 검토를 거치지 않고 지웠다
+		}
 		b, _ := json.Marshal(r)
 		h.rows(string(b))
 	}
@@ -72,11 +75,11 @@ func (h auditHome) one() map[string]any {
 
 // 행동 때 있던 항목은 나중에 지워졌어도 다루는 항목이다. 빼면 "미등록"이 부푼다.
 func TestRemovedItemThatExistedIsMatched(t *testing.T) {
-	for decision, note := range map[string]string{"merge": "new-rule 에 합쳐짐", "drop-old": "new-rule 로 대체됨", "drop-new": "new-rule 로 대체됨"} {
+	for decision, note := range map[string]string{"merge": " (new-rule 에 합쳐짐)", "drop-old": " (new-rule 로 대체됨)", "drop-new": " (new-rule 로 대체됨)", "": ""} {
 		h := removedHome(t, decision, "")
 		e := h.one()
-		expect(t, decision, fmt.Sprint(e["bucket"], " ", e["item"], " ", e["item_removed"]), "not_delivered old-rule true")
-		has(t, decision+" 2차", h.input(2), "- id: old-rule\n  등록: 2026-11-25 00:00:00\n  지워짐: 2026-12-05 00:00:01 ("+note+")\n  전달: 이 세션에 없음\n  주입문: 그때의 글\n")
+		expect(t, decision, fmt.Sprint(e["bucket"], " ", e["item"]), "not_delivered old-rule")
+		has(t, decision+" 2차", h.input(2), "- id: old-rule\n  등록: 2026-11-25 00:00:00\n  지워짐: 2026-12-05 00:00:01"+note+"\n  전달: 이 세션에 없음\n  주입문: 그때의 글\n")
 		then, later, _ := strings.Cut(h.input(2), "[나중에 등록된 항목]\n-")
 		if strings.Contains(then, "id: new-rule") || !strings.Contains(later, "id: new-rule") {
 			t.Errorf("%s: 나중 항목의 자리가 다르다", decision)
@@ -92,7 +95,7 @@ func TestRemovedItemDelivered(t *testing.T) {
 	h.rows(hookRow("2026-12-01T10:00:30.000Z", "s1", "", "old-rule"))
 	h.first("s1", strings.Replace(answer(eventJSON("rule_violation", "m2", "m2", "가하나", "old-rule")), `"items":[]`, `"items":[{"id":"old-rule","verdict":"violated"}]`, 1))
 	e := h.one()
-	expect(t, "갈래", fmt.Sprint(e["bucket"], " ", e["item"], " ", e["item_removed"]), "delivered old-rule true")
+	expect(t, "갈래", fmt.Sprint(e["bucket"], " ", e["item"], " ", e["item_removed"]), "delivered old-rule merged")
 	has(t, "1차", h.input(1), "- id: old-rule\n  필수: 예\n", "지워짐: 2026-12-05 00:00:01 (new-rule 에 합쳐짐)", "주입문: 그때의 글\n")
 	expect(t, "어김", verdict(h.total(), "violated"), "1")
 }
@@ -158,26 +161,32 @@ func TestItemRemovedBeforeTheActionIsVoid(t *testing.T) {
 	has(t, "보고서", h.report(), "그 행동 전에 지워진 항목을 고름 1")
 }
 
-// 지워진 후보는 전달된 것 말고는 낱말이 겹치는 위의 몇 개만 넣어 입력이 한없이 늘지 않게 한다.
+// 지워진 후보는 전달된 것과 주제어가 맞은 것 말고는 낱말이 겹치는 위의 몇 개만 넣어 입력이 한없이 늘지 않게 한다.
 func TestRemovedCandidatesAreCapped(t *testing.T) {
 	h := removedHome(t, "merge", "")
-	words := "가하나 old-rule"
-	for i := range 8 {
-		id := fmt.Sprintf("extra%d-rule", i)
-		words += " " + id
-		h.item(id, "글", false)
+	words := "가하나 겹치는 낱말"
+	add := func(id string) {
+		h.item(id, "겹치는 낱말", false)
 		h.rows(addRow("2026-11-25T00:00:00.000Z", id))
+	}
+	for i := range 8 {
+		add(fmt.Sprintf("word%d-rule", i))
+		add(fmt.Sprintf("topic%d-rule", i))
+		words += fmt.Sprintf(" topic%d-rule", i) // id 가 곧 주제어다
 	}
 	h.commit("2026-11-25T00:00:02Z")
 	for i := range 8 {
-		h.remove("2026-12-05T00:00:02.000Z", fmt.Sprintf("extra%d-rule", i), "merge", "new-rule")
+		h.remove("2026-12-05T00:00:02.000Z", fmt.Sprintf("word%d-rule", i), "merge", "new-rule")
+		h.remove("2026-12-05T00:00:03.000Z", fmt.Sprintf("topic%d-rule", i), "merge", "new-rule")
 	}
-	h.rows(hookRow("2026-12-01T10:00:30.000Z", "s1", "", "extra7-rule"))
+	h.rows(hookRow("2026-12-01T10:00:30.000Z", "s1", "", "word7-rule"))
 	h.first("s1", answer(eventJSON("user_correction", "m3", "m2", words, "")))
 	h.confirm("가하나", "")
 	h.one()
-	if n := strings.Count(h.input(2), "  지워짐: "); n < 5 || n > 6 || !strings.Contains(h.input(2), "id: extra7-rule") {
-		t.Errorf("지워진 후보 %d개:\n%s", n, h.input(2))
+	in := h.input(2)
+	expect(t, "주제어가 맞은 것", strings.Count(in, "- id: topic"), "8")
+	if n := strings.Count(in, "  지워짐: ") - 8; n != 6 || !strings.Contains(in, "id: word7-rule") {
+		t.Errorf("낱말과 전달로 든 지워진 후보 %d개, 기대 6개:\n%s", n, in)
 	}
 }
 
@@ -210,5 +219,139 @@ func TestModelScopeFollowsMerges(t *testing.T) {
 			line("u3", "2026-12-01T10:03:00.000Z", "user", "틀렸다"))
 		h.one()
 		expect(t, decision, fmt.Sprint(h.total()["incidents"], h.total()["out_of_scope"]), want)
+	}
+}
+
+// 버린 항목은 내용이 틀려서 버린 것일 수 있다. 합쳐진 것과 섞어 세지 않는다.
+func TestRemovedItemsAreSplitByRelation(t *testing.T) {
+	for decision, c := range map[string][2]string{"merge": {"merged", "합쳐짐"}, "drop-old": {"replaced", "대체됨"}, "drop-new": {"replaced", "대체됨"}, "": {"unknown", "관계 모름"}} {
+		h := removedHome(t, decision, "")
+		expect(t, decision, h.one()["item_removed"], c[0])
+		by, _ := h.total()["removed_item_by"].(map[string]any)
+		expect(t, decision+" 집계", fmt.Sprint(by), "map["+c[0]+":map[not_delivered:1]]")
+		has(t, decision+" 보고서", h.report(), "- 지금은 지워진 항목이 다루는 사건: 1. "+c[1]+" 1(있는데 전달 안 됨 1). ", "대체된 항목은 내용이 틀려 버린 것일 수 있다")
+	}
+	// 합쳐진 항목이 다시 버려졌으면 그 내용은 버려진 것이다.
+	h := removedHome(t, "merge", "")
+	h.item("last-rule", "맨 끝의 글", false)
+	h.remove("2026-12-06T00:00:00.000Z", "new-rule", "drop-old", "last-rule")
+	expect(t, "합친 뒤 버림", h.one()["item_removed"], "replaced")
+}
+
+// lateCommit 은 원장에 등록 줄이 없고 행동 뒤에야 커밋된 뒤 지워진 항목이 있는 데이터 폴더다.
+func lateCommit(t *testing.T) auditHome {
+	h := correctionHome(t, "")
+	h.item("old-rule", "글", false)
+	h.commit("2026-12-03T00:00:00Z")
+	h.item("new-rule", "남은 글", false)
+	h.rows(addRow("2026-12-05T00:00:00.000Z", "new-rule"))
+	h.remove("2026-12-05T00:00:01.000Z", "old-rule", "merge", "new-rule")
+	h.first("s1", answer(eventJSON("user_correction", "m3", "m2", "가하나 old-rule", "")))
+	h.confirm("가하나", "old-rule")
+	return h
+}
+
+// 커밋은 등록보다 늦을 수 있다. 등록 때를 모르는 지워진 항목은 지금 있는 항목과 같이 기준 모름이다.
+func TestRemovedItemWithoutARegistrationIsTimeUnknown(t *testing.T) {
+	h := lateCommit(t)
+	e := h.one()
+	expect(t, "갈래", fmt.Sprint(e["bucket"], " ", e["why"], " ", e["item"]), "time_unknown no_registration old-rule")
+	// 등록 때를 몰라도 앞서 전달됐으면 있었다.
+	h = lateCommit(t)
+	h.rows(hookRow("2026-12-01T10:00:30.000Z", "s1", "", "old-rule"))
+	h.first("s1", answer(eventJSON("user_correction", "m3", "m2", "가하나", "old-rule")))
+	e = h.one()
+	expect(t, "전달됨", fmt.Sprint(e["bucket"], " ", e["item"]), "delivered old-rule")
+}
+
+// 있던 기간은 커밋보다 원장의 등록 줄과 은퇴 줄을 먼저 믿는다.
+func TestRemovedItemPeriodComesFromTheLedger(t *testing.T) {
+	h := lateCommit(t)
+	h.rows(addRow("2026-11-25T00:00:00.000Z", "old-rule"))
+	expect(t, "등록 줄", h.one()["bucket"], "not_delivered")
+
+	h = correctionHome(t, "")
+	h.item("old-rule", "글", false)
+	h.item("new-rule", "남은 글", false)
+	h.rows(addRow("2026-11-20T00:00:00.000Z", "old-rule"), addRow("2026-11-20T00:00:00.000Z", "new-rule"))
+	h.commit("2026-11-20T00:00:01Z")
+	h.rows(`{"ts":"2026-11-30T00:00:00.000Z","event":"retire","moment":"retire","reason":"x","injected":[{"id":"old-rule"}]}`)
+	_ = os.Remove(filepath.Join(h.home, "items", "old-rule.md"))
+	h.commit("2026-12-03T00:00:00Z") // 지운 커밋은 행동 뒤다
+	h.first("s1", answer(eventJSON("user_correction", "m3", "m2", "가하나 old-rule new-rule", "")))
+	h.confirm("가하나", "")
+	h.one()
+	has(t, "2차", h.input(2), "id: new-rule")
+	if strings.Contains(h.input(2), "id: old-rule") {
+		t.Error("은퇴 줄보다 뒤의 행동인데 후보에 있다")
+	}
+}
+
+// 행동 전에 합쳐져 지워졌어도 그 내용은 남은 항목에 살아 있다. 전달받은 옛 글을 어긴 것은 무효가 아니다.
+func TestItemMergedBeforeTheActionIsNotVoid(t *testing.T) {
+	h := correctionHome(t, "")
+	h.item("old-rule", "그때의 글", false)
+	h.item("live-rule", "남은 글", false)
+	h.rows(addRow("2026-11-25T00:00:00.000Z", "old-rule"), addRow("2026-11-25T00:00:00.000Z", "live-rule"), hookRow("2026-12-01T10:00:10.000Z", "s1", "", "old-rule"))
+	h.commit("2026-11-25T00:00:01Z")
+	h.remove("2026-12-01T10:00:30.000Z", "old-rule", "merge", "live-rule")
+	h.first("s1", answer(eventJSON("user_correction", "m3", "m2", "가하나 live-rule", "old-rule")))
+	h.confirm("가하나", "live-rule")
+	e := h.one()
+	expect(t, "갈래", fmt.Sprint(e["bucket"], " ", e["item"], " ", e["first_void"]), "delivered old-rule <nil>")
+}
+
+// 합쳐진 두 필수 항목이 모두 전달됐고 두 답이 하나씩 골랐으면, 한 규칙을 어긴 것이지 답이 갈린 것이 아니다.
+func TestMergedMustItemsAreNotSplit(t *testing.T) {
+	for decision, want := range map[string]string{"merge": "violated:1 kept:1 split:0", "drop-old": "violated:0 kept:1 split:1"} {
+		h := correctionHome(t, "")
+		h.item("old-rule", "그때의 글", true)
+		h.item("live-rule", "남은 글", true)
+		h.rows(addRow("2026-11-25T00:00:00.000Z", "old-rule"), addRow("2026-11-25T00:00:00.000Z", "live-rule"), hookRow("2026-12-01T10:00:10.000Z", "s1", "", "old-rule", "live-rule"))
+		h.commit("2026-11-25T00:00:01Z")
+		h.remove("2026-12-05T00:00:00.000Z", "old-rule", decision, "live-rule")
+		h.first("s1", strings.Replace(answer(eventJSON("rule_violation", "m2", "m2", "가하나", "old-rule")), `"items":[]`, `"items":[{"id":"old-rule","verdict":"violated"},{"id":"live-rule","verdict":"kept"}]`, 1))
+		h.confirm("가하나", "live-rule")
+		h.one()
+		v := h.total()
+		expect(t, decision, fmt.Sprintf("violated:%v kept:%v split:%v", verdict(v, "violated"), verdict(v, "kept"), verdict(v, "split")), want)
+	}
+}
+
+// 되살리지 못한 것과 이력을 읽지 못한 것은 보고서에도 남는다. 예약 실행의 stderr 는 보는 사람이 없다.
+func TestReportWarnsAboutLostItems(t *testing.T) {
+	h := correctionHome(t, "")
+	h.item("live-rule", "글", false)
+	h.commit("2026-11-25T00:00:00Z")
+	h.rows(`{"ts":"2026-11-30T00:00:00.000Z","event":"retire","moment":"retire","reason":"x","injected":[{"id":"never-committed"}]}`)
+	h.judge()
+	has(t, "못 찾음", h.report(), "> 경고: 지워진 항목 1개는 옛 글을 찾지 못해")
+	h = correctionHome(t, "")
+	h.judge()
+	has(t, "이력 없음", h.report(), "> 경고: 1개 세션은 데이터 폴더의 git 이력을 읽지 못한 채 판정했습니다")
+	h = removedHome(t, "merge", "")
+	h.judge()
+	if out := h.report(); strings.Contains(out, "옛 글을 찾지 못해") || strings.Contains(out, "git 이력") {
+		t.Errorf("모두 되살렸는데 경고한다:\n%s", out)
+	}
+}
+
+// 지웠다가 다시 등록한 항목은 그 사이에는 없었다. 1분 안에 고쳐 다시 등록한 것은 빈 기간이 아니다.
+func TestReregisteredItemHasAGap(t *testing.T) {
+	for retired, want := range map[string]string{"2026-11-28T00:00:00.000Z": "unregistered registered_later", "2026-12-04T23:59:30.000Z": "not_delivered <nil>"} {
+		h := correctionHome(t, "")
+		h.item("live-rule", "글", false)
+		h.rows(addRow("2026-11-20T00:00:00.000Z", "live-rule"), `{"ts":"`+retired+`","event":"retire","moment":"retire","reason":"x","injected":[{"id":"live-rule"}]}`, addRow("2026-12-05T00:00:00.000Z", "live-rule"))
+		h.commit("2026-11-20T00:00:01Z")
+		h.first("s1", answer(eventJSON("user_correction", "m3", "m2", "가하나 live-rule", "")))
+		h.write(filepath.Join(h.fake, "confirm", "가하나"), `{"real":true,"item":"","later_item":"live-rule"}`)
+		if want[0] == 'n' {
+			h.confirm("가하나", "live-rule")
+		}
+		e := h.one()
+		expect(t, retired, fmt.Sprint(e["bucket"], " ", e["why"]), want)
+		if want[0] == 'u' {
+			has(t, "2차", h.input(2), "  없던 때: 2026-11-28 00:00:00 부터 2026-12-05 00:00:00 까지\n")
+		}
 	}
 }
