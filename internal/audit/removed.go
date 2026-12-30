@@ -139,14 +139,14 @@ type removed struct {
 	rel      relation
 }
 
-// existed 는 t 에 있었는가다. 그 뒤에 생긴 기록이 커밋뿐이면 그때 이미 있었는지 알 수 없어 known 이 거짓이다.
+// existed 는 t 에 있었는가다. 그 뒤에 생긴 기록이 커밋뿐이거나 첫 기록이 지운 것이면 그때 이미 있었는지 알 수 없어 known 이 거짓이다.
 func (r *removed) existed(t time.Time) (yes, known bool) {
 	i := 0
 	for ; i < len(r.life) && r.life[i].at.Before(t); i++ {
 		yes = r.life[i].born
 	}
 	if yes || i == len(r.life) || !r.life[i].born {
-		return yes, true
+		return yes, yes || i > 0
 	}
 	for ; i < len(r.life) && r.life[i].born; i++ {
 		if r.life[i].exact {
@@ -339,8 +339,9 @@ func (x *removedIndex) close() {
 	_ = os.RemoveAll(x.dir)
 }
 
-// find 는 물음에 맞고 ok 인 지워진 항목이다. 주제어가 맞은 것은 모두, 낱말 점수로만 잡힌 것은 위에서부터 removedTop 개까지다.
-func (x *removedIndex) find(cfg *config.Config, q lookup.Query, ok func(id string) bool) (ids []string, err error) {
+// find 는 물음에 맞고 그때 없던 것이 아닌 지워진 항목이다. 주제어가 맞은 것은 모두, 낱말 점수로만 잡힌 것은 위에서부터 removedTop 개까지다.
+// 그 자리는 그때 있던 것이 확실한 항목이 먼저 쓰고, 알 수 없는 것은 남은 자리에 든다.
+func (x *removedIndex) find(cfg *config.Config, q lookup.Query, existed func(id string) (yes, known bool)) (ids []string, err error) {
 	if x == nil {
 		return nil, nil
 	}
@@ -356,16 +357,18 @@ func (x *removedIndex) find(cfg *config.Config, q lookup.Query, ok func(id strin
 	if err != nil {
 		return nil, err
 	}
-	words := 0
+	var sure, unsure []string
 	for _, h := range res.Items {
-		switch {
-		case !ok(h.ID):
+		switch yes, known := existed(h.ID); {
+		case known && !yes:
 		case about[h.ID]:
 			ids = append(ids, h.ID)
-		case words < removedTop:
-			words++
-			ids = append(ids, h.ID)
+		case known:
+			sure = append(sure, h.ID)
+		default:
+			unsure = append(unsure, h.ID)
 		}
 	}
-	return ids, nil
+	words := append(sure, unsure...)
+	return append(ids, words[:min(len(words), removedTop)]...), nil
 }

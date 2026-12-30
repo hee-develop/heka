@@ -48,6 +48,30 @@ func (m modelScope) about(e ledger.JudgedEvent, id string) bool {
 	return slices.ContainsFunc(picks(e), func(x string) bool { return last(x) == last(id) })
 }
 
+// oneViolation 은 합쳐져 같은 항목이 된 필수 항목들의 어김을 하나만 남긴다. 한 규칙을 어긴 것이 여러 번 세이지 않게 한다.
+// 남은 항목의 것을 먼저 두고, 없으면 앞의 것을 둔다. 대상 밖으로 빠질 것과 셀 것은 따로 묶는다.
+func (m modelScope) oneViolation(s *Session, items []ledger.JudgedItem) (out []ledger.JudgedItem) {
+	type group struct {
+		id   string
+		left bool
+	}
+	at := map[group]int{}
+	for _, it := range items {
+		if it.Verdict == ledger.VerdictViolated {
+			g := group{cmp.Or(m.merged[it.ID], it.ID), m.item(s, it) == scopeOut}
+			if i, ok := at[g]; ok {
+				if it.ID == g.id {
+					out[i] = it
+				}
+				continue
+			}
+			at[g] = len(out)
+		}
+		out = append(out, it)
+	}
+	return out
+}
+
 func (m modelScope) of(id, model string) scoping {
 	globs, ok := m.at(id)
 	switch {

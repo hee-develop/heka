@@ -394,7 +394,7 @@ func (j *Judge) confirm(ctx context.Context, s *Session, sj *ledger.SessionJudge
 		return known && !yes
 	}
 	q.Limit = math.MaxInt32 // 그때 없던 것을 걸러낸 뒤에 위에서부터 자른다
-	past, err := j.old.find(j.cfg, q, func(id string) bool { return !absent(id) })
+	past, err := j.old.find(j.cfg, q, func(id string) (bool, bool) { return j.reg.before(id, when.Seen) })
 	if err != nil {
 		return "search", err
 	}

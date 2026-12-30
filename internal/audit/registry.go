@@ -13,7 +13,7 @@ import (
 
 // registry 는 항목이 언제 등록됐는지를 안다.
 // exact 는 원장의 등록 줄이 말하는 시각이고, by 는 git 이력에 그 파일이 처음 담긴 시각이다.
-// 커밋은 등록보다 늦을 수 있으므로 by 는 "늦어도 이때는 있었다"만 말한다.
+// 은퇴 줄이 더 이르면 그 시각이다. 둘 다 등록보다 늦을 수 있으므로 by 는 "늦어도 이때는 있었다"만 말한다.
 // gone 은 지금은 지워진 항목이다. err 는 이력을 읽지 못한 까닭이고, 이때 gone 은 비어 있다.
 type registry struct {
 	exact, by map[string]time.Time
@@ -29,6 +29,9 @@ func newRegistry(home string, rows []ledger.Row) registry {
 	for _, row := range rows {
 		if row.Event == "add" && row.Moment == "added" && len(row.Injected) > 0 {
 			earliest(r.exact, row.Injected[0].ID, parseTS(row.TS))
+		}
+		if row.Event == "retire" && len(row.Injected) > 0 {
+			earliest(r.by, row.Injected[0].ID, parseTS(row.TS))
 		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -91,13 +94,15 @@ func (r registry) before(id string, t time.Time) (yes, known bool) {
 	if slices.ContainsFunc(r.gaps[id], func(g gap) bool { return !t.Before(g.from) && t.Before(g.to) }) {
 		return false, true
 	}
-	if by, ok := r.by[id]; ok && by.Before(t) {
+	by, seen := r.by[id]
+	if seen && by.Before(t) {
 		return true, true
 	}
-	if at, ok := r.exact[id]; ok {
-		return at.Before(t), true
+	at, ok := r.exact[id]
+	if ok && at.Before(t) {
+		return true, true
 	}
-	return false, false
+	return false, ok && !(seen && by.Before(at)) // 등록 줄보다 먼저 있던 흔적이 있으면 처음 등록한 때를 모른다
 }
 
 // when 은 항목이 등록된 시각을 적은 글이다. git 이력만 있으면 "늦어도"를 붙이고, 알 수 없으면 "모름"이다.

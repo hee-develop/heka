@@ -53,9 +53,7 @@ func aggregate(home string, cfg *config.Config, rows []ledger.Row, sc audit.Scan
 	c := cfg.SessionJudge
 	o.MinCoverage, o.Version, o.Scope = c.MinCoverage, c.Version, c.ModelScope
 	o.NoSuchItems, _ = audit.MissingScopeItems(home, cfg) // 항목을 읽지 못해도 집계는 할 수 있다
-	if len(o.Scope) > 0 {
-		o.Merged = audit.Merged(home, rows)
-	}
+	o.Merged = audit.Merged(home, rows)
 	return audit.Aggregate(sc, o)
 }
 

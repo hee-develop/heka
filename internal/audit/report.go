@@ -294,7 +294,7 @@ type Options struct {
 	Version     int
 	Scope       []config.ModelScope
 	NoSuchItems []string          // Scope 에 적혔지만 없는 항목
-	Merged      map[string]string // 지워진 항목 → 합쳐진 항목. Scope 가 옛 id 에도 걸리게 한다
+	Merged      map[string]string // 지워진 항목 → 합쳐진 항목. Scope 가 옛 id 에도 걸리게 하고, 합쳐진 짝의 어김을 하나로 센다
 }
 
 type span struct {
@@ -497,7 +497,7 @@ func Aggregate(sc Scanned, o Options) Report {
 		for _, ts := range unmerged(mine) {
 			on(ts, s, func(b *Bucket) { b.Unmerged++ })
 		}
-		for _, it := range s.Judged.Items {
+		for _, it := range scope.oneViolation(s, s.Judged.Items) {
 			d, out := sc.Range.day(s.End), scope.item(s, it) == scopeOut
 			if !sc.Range.has(d) {
 				r.Outside.Items++

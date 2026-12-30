@@ -42,3 +42,12 @@ func TestRemovedLives(t *testing.T) {
 		t.Errorf("지워진 때 = %s", r.end())
 	}
 }
+
+// 커밋으로 돌아온 항목은 언제 돌아왔는지 모르므로 빈 기간으로 치지 않는다. 앞의 은퇴가 뒤의 재등록까지 이어지지도 않는다.
+func TestGapsEndAtACommit(t *testing.T) {
+	at := func(d int) time.Time { return time.Date(2026, 12, d, 0, 0, 0, 0, time.UTC) }
+	life := []lifeEvent{{at(1), true, true}, {at(2), false, true}, {at(3), true, false}, {at(6), false, true}, {at(8), true, true}}
+	if got := gaps(life); fmt.Sprint(got) != fmt.Sprint([]gap{{at(6), at(8)}}) {
+		t.Errorf("빈 기간 = %v", got)
+	}
+}
