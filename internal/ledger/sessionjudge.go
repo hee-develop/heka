@@ -66,22 +66,24 @@ const (
 // JudgedEvent 는 판정한 사건 하나다. 인용과 설명은 원장에 남기지 않는다.
 // 사건은 "잘못한 행동과 그것을 다루는 항목"으로 가린다. 둘이 같으면 위반과 교정으로 함께 잡혀도 한 건이다.
 type JudgedEvent struct {
-	UUID           string `json:"uuid,omitempty"`   // 사건이 드러난 자리의 메시지 uuid. 교정이면 사용자의 메시지다
-	Action         string `json:"action,omitempty"` // 잘못한 응답이나 도구 호출의 uuid
-	TS             string `json:"ts,omitempty"`     // 잘못한 행동의 시각. 그것을 모르면 드러난 자리의 시각
-	Kind           string `json:"kind,omitempty"`
-	Bucket         string `json:"bucket"`
-	Why            string `json:"why,omitempty"`
-	NotApplied     string `json:"not_applied,omitempty"`      // 불일치인데, 2차가 1차의 항목을 무엇 때문에 적용 대상이 아니라고 보았는가
-	Item           string `json:"item,omitempty"`             // 사건을 다루는 항목. 없으면 비고, 답이 갈린 사건에는 적지 않는다
-	AlsoViolation  bool   `json:"also_violation,omitempty"`   // 교정인데 위반으로도 잡힘
-	FirstVoid      string `json:"first_void,omitempty"`       // 1차의 항목 선택을 무효로 본 까닭
-	Unfit          int    `json:"unfit_candidates,omitempty"` // 조건이 맞지 않아 2차 후보에서 뺀 항목의 수
-	LateAction     bool   `json:"late_action,omitempty"`      // 교정을 보낸 뒤에 시작한 행동을 1차가 가리켜, 행동을 모르는 것으로 둠
-	UnseenAction   bool   `json:"unseen_action,omitempty"`    // 1차가 다른 가지의 행동을 가리켜, 행동을 모르는 것으로 둠
-	UnseenDelivery bool   `json:"unseen_delivery,omitempty"`  // 항목이 되감아 버린 가지에서만 전달돼, 전달된 것으로 세지 않음
-	LookupOnly     bool   `json:"lookup_only,omitempty"`      // 전달됐는데 위반인데, 훅이 넣은 적 없이 에이전트가 조회로만 봄
-	ItemChanged    bool   `json:"item_changed,omitempty"`     // 전달한 뒤에 항목 파일이 바뀜. 전달한 글이 지금 글과 다를 수 있다
+	UUID           string   `json:"uuid,omitempty"`   // 사건이 드러난 자리의 메시지 uuid. 교정이면 사용자의 메시지다
+	Action         string   `json:"action,omitempty"` // 잘못한 응답이나 도구 호출의 uuid
+	TS             string   `json:"ts,omitempty"`     // 잘못한 행동의 시각. 그것을 모르면 드러난 자리의 시각
+	Kind           string   `json:"kind,omitempty"`
+	Bucket         string   `json:"bucket"`
+	Why            string   `json:"why,omitempty"`
+	NotApplied     string   `json:"not_applied,omitempty"`      // 불일치인데, 2차가 1차의 항목을 무엇 때문에 적용 대상이 아니라고 보았는가
+	Item           string   `json:"item,omitempty"`             // 사건을 다루는 항목. 없으면 비고, 답이 갈린 사건에는 적지 않는다
+	Picks          []string `json:"picks,omitempty"`            // 불일치에서 1차와 2차가 고른 항목들
+	Model          string   `json:"model,omitempty"`            // 잘못한 행동을 한 본체의 모델. 모르면 비고, 이 칸이 없던 때의 줄도 빈다
+	AlsoViolation  bool     `json:"also_violation,omitempty"`   // 교정인데 위반으로도 잡힘
+	FirstVoid      string   `json:"first_void,omitempty"`       // 1차의 항목 선택을 무효로 본 까닭
+	Unfit          int      `json:"unfit_candidates,omitempty"` // 조건이 맞지 않아 2차 후보에서 뺀 항목의 수
+	LateAction     bool     `json:"late_action,omitempty"`      // 교정을 보낸 뒤에 시작한 행동을 1차가 가리켜, 행동을 모르는 것으로 둠
+	UnseenAction   bool     `json:"unseen_action,omitempty"`    // 1차가 다른 가지의 행동을 가리켜, 행동을 모르는 것으로 둠
+	UnseenDelivery bool     `json:"unseen_delivery,omitempty"`  // 항목이 되감아 버린 가지에서만 전달돼, 전달된 것으로 세지 않음
+	LookupOnly     bool     `json:"lookup_only,omitempty"`      // 전달됐는데 위반인데, 훅이 넣은 적 없이 에이전트가 조회로만 봄
+	ItemChanged    bool     `json:"item_changed,omitempty"`     // 전달한 뒤에 항목 파일이 바뀜. 전달한 글이 지금 글과 다를 수 있다
 }
 
 // JudgedItem 은 전달된 필수 항목 하나의 판정이다.
@@ -102,6 +104,7 @@ type SessionJudge struct {
 	Calls   int           `json:"calls"`
 	MS      int64         `json:"ms"`
 	Failed  string        `json:"failed,omitempty"` // timeout|command|answer|search|write|read. 비면 성공. read 는 세션 기록을 읽지 못해 묻지도 못한 것이다
+	Models  []string      `json:"models,omitempty"` // 본체의 모델들. 이 칸이 없던 때의 줄은 빈다
 	Events  []JudgedEvent `json:"events"`
 	Items   []JudgedItem  `json:"items"`
 }

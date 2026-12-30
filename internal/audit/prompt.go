@@ -310,7 +310,7 @@ func (s *Session) confirmInput(cfg *config.Config, reg registry, at, act int, ev
 		when, note = entries[act], " (잘못한 행동을 할 때)"
 		wrong = ref(act) + " (" + clock(when.Seen) + ")"
 	}
-	b.WriteString(strings.TrimRight(cfg.SessionJudge.ConfirmInstruction, "\n") + facts(note, s.repos(cfg, []claudecode.Entry{when}), modelOf(entries, at, act)))
+	b.WriteString(strings.TrimRight(cfg.SessionJudge.ConfirmInstruction, "\n") + facts(note, s.repos(cfg, []claudecode.Entry{when}), orAll(modelOf(entries, at, act), "모름")))
 	if act >= 0 {
 		if u := unseen(s.Rec, act); u != "" {
 			b.WriteString("되감기: 잘못한 행동을 한 에이전트는 토막(" + u + ")을 보지 못했다\n")

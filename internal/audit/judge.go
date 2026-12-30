@@ -112,7 +112,7 @@ func EvidencePath(home, id, version string) string {
 // Run 은 세션 하나를 판정해 근거 파일과 원장에 쓴다. 판정에 실패하면 실패한 줄을 남기고 까닭을 돌려준다.
 func (j *Judge) Run(ctx context.Context, s *Session, now time.Time) error {
 	sj := &ledger.SessionJudge{Session: s.ID, Version: j.cfg.SessionJudge.Version, Start: formatTS(s.Start), End: formatTS(s.End),
-		Events: []ledger.JudgedEvent{}, Items: []ledger.JudgedItem{}}
+		Models: modelNames(s.Rec.Entries), Events: []ledger.JudgedEvent{}, Items: []ledger.JudgedItem{}}
 	ev := &Evidence{Session: s.ID, Version: sj.Version, Transcript: s.Path, Events: []EvidenceEvent{}, Items: sj.Items}
 	start := time.Now()
 	for _, e := range s.Rec.Entries {
@@ -242,7 +242,10 @@ func (j *Judge) judge(ctx context.Context, s *Session, sj *ledger.SessionJudge, 
 			if hidden {
 				// 에이전트가 보지 못한 가지의 말을 어겼다는 지목이다. 인정하지 않고 다시 묻지도 않는다.
 				e.UUID, e.Action, e.TS = entries[at].UUID, entries[act].UUID, formatTS(entries[act].Time)
-				e.Bucket, e.Why = ledger.BucketDisputed, ledger.WhyUnseenBasis
+				e.Bucket, e.Why, e.Model = ledger.BucketDisputed, ledger.WhyUnseenBasis, entries[act].Model
+				if fe.Item != "" {
+					e.Picks = []string{fe.Item}
+				}
 				ev.Events = append(ev.Events, e)
 				continue
 			}
@@ -262,6 +265,7 @@ func (j *Judge) judge(ctx context.Context, s *Session, sj *ledger.SessionJudge, 
 			if act >= 0 {
 				e.Action, e.TS = entries[act].UUID, formatTS(entries[act].Time)
 			}
+			e.Model = modelOf(entries, at, act)
 			e.QuoteFound = trimmed(fe.Quote) != "" && strings.Contains(entries[at].Text, trimmed(fe.Quote))
 			if why, err := j.confirm(ctx, s, sj, fe, at, act, saw, &e); err != nil {
 				return why, err
@@ -417,6 +421,11 @@ func (j *Judge) confirm(ctx context.Context, s *Session, sj *ledger.SessionJudge
 	if !*a.Real || !offered || !agree {
 		// 까닭만 나눠 적고 갈래는 바꾸지 않는다. 적용 대상이 아니라는 답은 항목의 문구가 모호한 탓일 수도, 판정의 오류일 수도 있어 사람이 가린다.
 		e.Bucket = ledger.BucketDisputed
+		for _, id := range []string{fe.Item, pick} {
+			if j.items[id] != nil && !slices.Contains(e.Picks, id) { // 없는 id 는 모델이 지어낸 글일 수 있어 원장에 적지 않는다
+				e.Picks = append(e.Picks, id)
+			}
+		}
 		scope := ""
 		if !void && a.Item == "" { // 다른 항목을 골랐으면 그것이 갈린 까닭이다
 			scope = a.notApplied(fe.Item)

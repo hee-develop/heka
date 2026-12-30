@@ -15,7 +15,10 @@ func runCmdIn(stdin string, args ...string) (int, string, string) {
 
 // 이 구역이 잘못돼도 훅은 돈다. 쓰는 명령만 멈춘다.
 func TestBadSessionJudgeConfigDoesNotStopHooks(t *testing.T) {
-	for _, bad := range []string{"{timeout: 다섯}", "{min_coverage: 900}", "[1, 2]", "{command: {a: b}}"} {
+	for _, bad := range []string{"{timeout: 다섯}", "{min_coverage: 900}", "[1, 2]", "{command: {a: b}}",
+		"{model_scope: some-rule}", "{model_scope: [{item: some-rule}]}", "{model_scope: [{models: [a]}]}", "{model_scope: [{item: some-rule, models: a}]}",
+		`{model_scope: [{item: some-rule, models: [""]}]}`, `{model_scope: [{item: some-rule, models: ["a["]}]}`,
+		"{model_scope: [{item: some-rule, models: [a]}, {item: some-rule, models: [b]}]}"} {
 		home := newHome(t)
 		h := auditHome{t, home, t.TempDir()}
 		h.write(filepath.Join(home, "config.yaml"), "global_scopes: [personal]\nsession_judge: "+bad+"\n")
