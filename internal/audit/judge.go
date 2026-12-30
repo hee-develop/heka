@@ -372,8 +372,8 @@ func (j *Judge) confirm(ctx context.Context, s *Session, sj *ledger.SessionJudge
 	cwd := s.cwd(when)
 	// 범위는 그때 훅이 썼을 것과 같아야 한다. 좁으면 있는 항목을 못 찾아 "미등록"이 된다.
 	q := lookup.Query{Text: fe.Description, Scopes: claudecode.Scopes(j.cfg, cwd),
-		Limit: c.Candidates, Budget: math.MaxInt32, Today: when.Seen.Local().Format(time.DateOnly)}
-	res, err := lookup.Find(j.ix, j.cfg, q)
+		Budget: math.MaxInt32, Today: when.Seen.Local().Format(time.DateOnly)}
+	about, words, err := matches(j.ix, j.cfg, q)
 	if err != nil {
 		return "search", err
 	}
@@ -393,11 +393,6 @@ func (j *Judge) confirm(ctx context.Context, s *Session, sj *ledger.SessionJudge
 		yes, known := g.existed(when.Seen)
 		return known && !yes
 	}
-	q.Limit = math.MaxInt32 // 그때 없던 것을 걸러낸 뒤에 위에서부터 자른다
-	past, cut, err := j.old.find(j.cfg, q, func(id string) (bool, bool) { return j.reg.before(id, when.Seen) })
-	if err != nil {
-		return "search", err
-	}
 	// 그때 없던 항목은 막을 수 없었다. 나중 항목이 더 꼭 맞아도 그때 있던 항목을 밀어내지 않게 따로 묻는다.
 	registeredLater := func(id string) bool {
 		if _, ok := lastBefore(s.delivered[id], when.Seen); ok {
@@ -409,6 +404,13 @@ func (j *Judge) confirm(ctx context.Context, s *Session, sj *ledger.SessionJudge
 	// 훅이 그 행동 전에 넣은 항목은 넣었다는 사실이 걸린다는 증거다. 어긴 폴더가 조건 밖이어도 뺄 수 없다.
 	fits := func(it *item.Item) bool {
 		return hooked(s.known(it.ID, when), when.Seen) || applies(j.cfg, it, cwd)
+	}
+	// 조건이 맞지 않는 항목은 어차피 빠지므로, 낱말 후보의 자리를 쓰지 않게 고를 때 거른다.
+	fitsID := func(id string) bool { it := find(id); return it != nil && fits(it) }
+	words, _ = top(words, c.Candidates, fitsID)
+	past, cut, err := j.old.find(j.cfg, q, func(id string) (bool, bool) { return j.reg.before(id, when.Seen) }, fitsID)
+	if err != nil {
+		return "search", err
 	}
 	var then, later, unfit []*item.Item
 	add := func(id string) {
@@ -425,10 +427,7 @@ func (j *Judge) confirm(ctx context.Context, s *Session, sj *ledger.SessionJudge
 			then = append(then, it)
 		}
 	}
-	for _, h := range res.Items {
-		add(h.ID)
-	}
-	for _, id := range past {
+	for _, id := range slices.Concat(about, words, past) {
 		add(id)
 	}
 	for id := range s.delivered { // 검색이 놓쳤어도 이 세션이 받은 항목은 모두 후보다. 1차가 고른 항목도 여기 든다

@@ -70,30 +70,104 @@ func TestItemReplacedByAPendingOne(t *testing.T) {
 		}
 		e := h.one()
 		expect(t, accepted, fmt.Sprint(e["bucket"], " ", e["item"], " ", e["item_removed"]), want)
+		expect(t, accepted+": 후보", strings.Contains(h.input(2), "id: old-rule"), fmt.Sprint(want[0] == 'n')) // 지운 커밋은 두 경우 모두 행동 뒤다
 	}
+}
+
+// 같은 id 로 바꾼 것은 지운 것이 아니라 글을 고친 것이다. 지운 것으로 보면 그 뒤로 없던 것이 된다.
+func TestReplaceWithTheSameIDIsAnEdit(t *testing.T) {
+	for _, later := range []string{"지금도 있음", "나중에 지움", "나중에 다시 등록"} {
+		h := correctionHome(t, "")
+		h.item("live-rule", "다른 글", false)
+		h.item("same-rule", "글", false)
+		h.rows(addRow("2026-11-20T00:00:00.000Z", "same-rule"), ledgerRow("2026-11-25T00:00:00.000Z", "add", "pending", "same-rule"), ledgerRow("2026-11-26T00:00:00.000Z", "pending", "replace", "same-rule", "same-rule"))
+		h.commit("2026-11-20T00:00:01Z")
+		removed := "<nil>"
+		switch later {
+		case "나중에 지움":
+			h.remove("2026-12-05T00:00:00.000Z", "same-rule", "", "live-rule")
+			removed = "unknown"
+		case "나중에 다시 등록":
+			h.rows(retireRow("2026-12-05T00:00:00.000Z", "same-rule"), addRow("2026-12-05T00:00:10.000Z", "same-rule"))
+		}
+		h.first("s1", answer(eventJSON("user_correction", "m3", "m2", "가하나 same-rule", "")))
+		h.confirm("가하나", "same-rule")
+		e := h.one()
+		expect(t, later, fmt.Sprint(e["bucket"], " ", e["item"], " ", e["item_removed"]), "not_delivered same-rule "+removed)
+	}
+}
+
+// 조건이 맞지 않는 항목은 낱말 후보의 자리를 쓰지 않는다. 쓰면 맞는 항목이 밀려나 "후보 없음"이 된다. 지금 있는 항목도 같다.
+func TestUnfitItemsDoNotTakeCandidateSlots(t *testing.T) {
+	for _, gone := range []bool{true, false} {
+		h := correctionHome(t, "")
+		h.item("live-rule", "남은 글", false)
+		h.itemWith("fit", "personal", "")
+		ids := []string{"fit"}
+		for i := range 21 {
+			id := fmt.Sprintf("other%02d", i)
+			h.itemWith(id, "personal", "when:\n  repo: elsewhere\n")
+			ids = append(ids, id)
+		}
+		for i, id := range ids {
+			p, word := filepath.Join(h.home, "items", id+".md"), "겹치는 낱말"
+			if i == 0 {
+				word = "낱말" // 조건 밖의 것보다 점수가 낮다
+			}
+			h.write(p, strings.Replace(h.read(p), id+" 의 주입문", word, 1))
+			h.rows(addRow("2026-11-20T00:00:00.000Z", id))
+		}
+		h.commit("2026-11-20T00:00:01Z")
+		if gone {
+			h.removeAll("2026-12-05T00:00:00.000Z", "live-rule", ids...)
+		}
+		h.first("s1", answer(eventJSON("user_correction", "m3", "m2", "가하나 겹치는 낱말", "")))
+		h.confirm("가하나", "fit")
+		e := h.one()
+		expect(t, fmt.Sprint("지워짐 ", gone), fmt.Sprint(e["bucket"], " ", e["item"], " ", e["removed_cut"], " ", e["unfit_candidates"]), "not_delivered fit <nil> 21")
+	}
+}
+
+// 같은 사건으로 합치면 잘린 수는 큰 쪽을 남긴다.
+func TestMergedEventsKeepTheLargerCut(t *testing.T) {
+	h := correctionHome(t, "")
+	h.item("live-rule", "남은 글", false)
+	h.rows(addRow("2026-11-20T00:00:00.000Z", "live-rule"), hookRow("2026-12-01T10:00:30.000Z", "s1", "", "live-rule"))
+	var ids []string
+	for i := range 23 {
+		ids = append(ids, fmt.Sprintf("word%02d", i))
+		h.item(ids[i], "겹치는 낱말", false)
+		h.rows(addRow("2026-11-20T00:00:00.000Z", ids[i]))
+	}
+	h.commit("2026-11-20T00:00:01Z")
+	h.removeAll("2026-12-05T00:00:00.000Z", "live-rule", ids...)
+	h.first("s1", answer(eventJSON("user_correction", "m3", "m2", "가하나", "live-rule"), eventJSON("rule_violation", "m2", "m2", "나둘 겹치는 낱말", "live-rule")))
+	h.confirm("가하나", "live-rule")
+	h.confirm("나둘", "live-rule")
+	expect(t, "잘린 수", h.one()["removed_cut"], "3")
 }
 
 // 상한에 걸려 넣지 못한 지워진 후보가 있으면 그 수가 원장과 근거 파일에 남고, 그런 사건의 수가 보고서에 보인다.
 func TestCutCandidatesAreRecorded(t *testing.T) {
-	for n, want := range map[int]string{7: "2", 5: "<nil>"} {
+	for n, want := range map[int]string{22: "2", 20: "<nil>"} {
 		h := correctionHome(t, "")
 		h.item("live-rule", "남은 글", false)
+		var ids []string
 		for i := range n + 1 {
-			h.item(fmt.Sprintf("word%d", i), "겹치는 낱말", false)
-			h.rows(addRow("2026-11-20T00:00:00.000Z", fmt.Sprintf("word%d", i)))
+			ids = append(ids, fmt.Sprintf("word%02d", i))
+			h.item(ids[i], "겹치는 낱말", false)
+			h.rows(addRow("2026-11-20T00:00:00.000Z", ids[i]))
 		}
 		h.commit("2026-11-20T00:00:01Z")
-		for i := range n + 1 {
-			h.remove("2026-12-05T00:00:00.000Z", fmt.Sprintf("word%d", i), "merge", "live-rule")
-		}
-		h.rows(hookRow("2026-12-01T10:00:30.000Z", "s1", "", fmt.Sprintf("word%d", n))) // 전달된 것은 자리와 상관없이 들어 잘린 것이 아니다
+		h.removeAll("2026-12-05T00:00:00.000Z", "live-rule", ids...)
+		h.rows(hookRow("2026-12-01T10:00:30.000Z", "s1", "", ids[n])) // 전달된 것은 자리와 상관없이 들어 잘린 것이 아니다
 		h.first("s1", answer(eventJSON("user_correction", "m3", "m2", "가하나 겹치는 낱말", "")))
 		h.confirm("가하나", "")
 		expect(t, "원장", h.one()["removed_cut"], want)
 		ev, _ := filepath.Glob(filepath.Join(h.home, "audits", "evidence", "*.json"))
 		expect(t, "근거 파일", len(ev), "1")
-		expect(t, "근거의 칸", strings.Contains(h.read(ev[0]), `"removed_cut": 2`), fmt.Sprint(n == 7))
-		found := map[bool]string{true: "1", false: "0"}[n == 7]
+		expect(t, "근거의 칸", strings.Contains(h.read(ev[0]), `"removed_cut": 2`), fmt.Sprint(n == 22))
+		found := map[bool]string{true: "1", false: "0"}[n == 22]
 		expect(t, "집계", h.total()["removed_cut_events"], found)
 		has(t, "보고서", h.report(), "- 지워진 후보가 상한에 걸려 잘린 것: "+found)
 	}
@@ -148,4 +222,46 @@ func TestFlaggedItemsAreCountedAside(t *testing.T) {
 		}
 		has(t, name+": 보고서", h.report(), line)
 	}
+}
+
+// 옛 id 의 사건은 그것이 합쳐져 남은 항목에 달린 표시로도 센다. 대체된 것은 내용이 다를 수 있어 따르지 않는다.
+func TestFlagOnTheMergedItemCoversTheOldID(t *testing.T) {
+	for decision, want := range map[string]string{"merge": "1 1", "drop-old": "0 0"} {
+		h := correctionHome(t, "")
+		h.item("live-rule", "남은 글", true)
+		h.item("old-rule", "그때의 글", true)
+		h.rows(addRow("2026-11-20T00:00:00.000Z", "live-rule"), addRow("2026-11-20T00:00:00.000Z", "old-rule"), hookRow("2026-12-01T10:00:10.000Z", "s1", "", "old-rule"))
+		h.commit("2026-11-20T00:00:01Z")
+		h.remove("2026-12-05T00:00:00.000Z", "old-rule", decision, "live-rule")
+		h.first("s1", strings.Replace(answer(eventJSON("rule_violation", "m2", "m2", "가하나", "old-rule")), `"items":[]`, `"items":[{"id":"old-rule","verdict":"violated"}]`, 1))
+		h.confirm("가하나", "old-rule")
+		expect(t, decision, h.one()["item"], "old-rule")
+		h.rows(ledgerRow("2026-12-06T00:00:00.000Z", "flag", "flag", "live-rule"))
+		v := h.total()
+		expect(t, decision, fmt.Sprint(v["flagged_item"], " ", v["flagged_violated"]), want)
+	}
+}
+
+// 항목을 읽지 못하면 표시가 풀렸는지 모른다. 0 으로 보이면 표시가 없는 것과 가려지지 않는다.
+func TestUnreadableItemsLeaveFlagsUnknown(t *testing.T) {
+	h := correctionHome(t, "")
+	h.item("live-rule", "글", false)
+	h.commit("2026-11-20T00:00:01Z")
+	h.judge()
+	for _, p := range []string{filepath.Join(h.home, "items", "live-rule.md"), filepath.Join(h.home, "items")} {
+		st, err := os.Stat(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(p, 0); err != nil {
+			t.Fatal(err)
+		}
+		out, raw := h.report(), h.raw()
+		if err := os.Chmod(p, st.Mode()); err != nil {
+			t.Fatal(err)
+		}
+		has(t, p, out, "- 풀리지 않은 표시가 달린 항목: 모름\n", "> 경고: 항목을 읽지 못해")
+		expect(t, p, raw["flags_unknown"], "true")
+	}
+	expect(t, "읽음", h.raw()["flags_unknown"], "<nil>")
 }

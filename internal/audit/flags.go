@@ -1,6 +1,8 @@
 package audit
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -12,6 +14,9 @@ import (
 // 표시를 푸는 줄은 원장에 없다. 표시할 때의 파일 해시가 지금과 다르면 고친 것으로,
 // 등록 판정이 단 표시는 그 새 항목과의 검토에서 따로 두기로 했으면 받아들이지 않은 것으로 본다.
 func Flagged(home string, cfg *config.Config, rows []ledger.Row) (map[string]bool, error) {
+	if _, err := os.ReadDir(filepath.Join(home, "items")); err != nil {
+		return nil, err // 폴더를 읽지 못하면 LoadItems 는 항목이 없는 것으로 본다
+	}
 	items, err := LoadItems(home, cfg)
 	if err != nil {
 		return nil, err
