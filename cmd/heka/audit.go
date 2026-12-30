@@ -49,11 +49,21 @@ func auditSetup(rg audit.Range, now time.Time) (string, *config.Config, []ledger
 }
 
 // aggregate 는 설정의 기준으로 집계한다.
-func aggregate(home string, cfg *config.Config, sc audit.Scanned, o audit.Options) audit.Report {
+func aggregate(home string, cfg *config.Config, rows []ledger.Row, sc audit.Scanned, o audit.Options) audit.Report {
 	c := cfg.SessionJudge
 	o.MinCoverage, o.Version, o.Scope = c.MinCoverage, c.Version, c.ModelScope
 	o.NoSuchItems, _ = audit.MissingScopeItems(home, cfg) // 항목을 읽지 못해도 집계는 할 수 있다
+	if len(o.Scope) > 0 {
+		o.Merged = audit.Merged(home, rows)
+	}
 	return audit.Aggregate(sc, o)
+}
+
+// noHistory 는 데이터 저장소의 이력을 읽지 못했음을 알린다. 판정은 지금 있는 항목만으로 계속한다.
+func noHistory(stderr io.Writer, err error) {
+	if err != nil {
+		fmt.Fprintln(stderr, "heka judge-sessions: 데이터 폴더의 git 이력을 읽지 못해 지워진 항목은 후보에서 빠집니다. 옛 세션의 \"미등록\"이 늘 수 있습니다:", err)
+	}
 }
 
 // dryRun 은 `heka judge-sessions --dry-run --json` 의 결과다.
@@ -171,10 +181,11 @@ func runJudgeSessions(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	if dry {
-		plans, err := audit.Plans(home, cfg, rows, todo)
+		plans, herr, err := audit.Plans(home, cfg, rows, todo)
 		if err != nil {
 			return fail(err)
 		}
+		noHistory(stderr, herr)
 		d := dryRun{Targets: len(sc.Sessions), Pending: len(todo), Held: held, Limit: limit, Excluded: sc.Excluded, Sessions: plans}
 		d.Zone = audit.Aggregate(sc, audit.Options{}).Zone
 		for _, s := range sc.Sessions {
@@ -224,6 +235,7 @@ func runJudgeSessions(args []string, stdout, stderr io.Writer) int {
 			return fail(err)
 		}
 		defer j.Close()
+		noHistory(stderr, j.HistoryErr())
 		for _, s := range todo {
 			if err := j.Run(context.Background(), s, time.Now()); err != nil {
 				failed++
@@ -233,7 +245,7 @@ func runJudgeSessions(args []string, stdout, stderr io.Writer) int {
 			done++
 		}
 	}
-	rep := aggregate(home, cfg, sc, audit.Options{})
+	rep := aggregate(home, cfg, rows, sc, audit.Options{})
 	var path string
 	var werr error
 	if len(chosen) == 0 { // 고른 세션만의 집계로 그날의 보고서를 덮지 않는다
@@ -287,12 +299,12 @@ func runIncidents(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	now := time.Now()
-	home, cfg, _, sc, err := auditSetup(rg, now)
+	home, cfg, rows, sc, err := auditSetup(rg, now)
 	if err != nil {
 		fmt.Fprintln(stderr, "heka incidents:", err)
 		return 1
 	}
-	rep := aggregate(home, cfg, sc, audit.Options{By: by, Split: split})
+	rep := aggregate(home, cfg, rows, sc, audit.Options{By: by, Split: split})
 	if asJSON {
 		_ = printJSON(stdout, rep)
 	} else {

@@ -46,19 +46,23 @@ type Judge struct {
 	items map[string]*item.Item
 	reg   registry
 	ix    *index.Index
+	old   *removedIndex // 지워진 항목의 색인. 없으면 nil
 }
 
-// Plans 는 세션마다 판정에 드는 양의 어림이다. 판정 명령을 부르지 않는다.
-func Plans(home string, cfg *config.Config, rows []ledger.Row, sessions []*Session) ([]Plan, error) {
+// HistoryErr 는 데이터 저장소의 이력을 읽지 못했으면 그 까닭이다. 이때 지워진 항목은 후보에서 빠진다.
+func (j *Judge) HistoryErr() error { return j.reg.err }
+
+// Plans 는 세션마다 판정에 드는 양의 어림이다. 판정 명령을 부르지 않는다. historyErr 는 Judge.HistoryErr 와 같다.
+func Plans(home string, cfg *config.Config, rows []ledger.Row, sessions []*Session) (plans []Plan, historyErr, err error) {
 	items, err := LoadItems(home, cfg)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	reg, out := newRegistry(home, rows), []Plan{}
 	for _, s := range sessions {
 		out = append(out, s.plan(cfg, items, reg))
 	}
-	return out, nil
+	return out, reg.err, nil
 }
 
 // NewJudge 는 색인을 준비한다. 색인이 낡았으면 다시 만든다.
@@ -74,10 +78,19 @@ func NewJudge(home string, cfg *config.Config, rows []ledger.Row) (*Judge, error
 	if err != nil {
 		return nil, err
 	}
-	return &Judge{home, cfg, items, newRegistry(home, rows), ix}, nil
+	reg := newRegistry(home, rows)
+	old, err := newRemovedIndex(cfg, reg.gone)
+	if err != nil {
+		ix.Close()
+		return nil, err
+	}
+	return &Judge{home, cfg, items, reg, ix, old}, nil
 }
 
-func (j *Judge) Close() { j.ix.Close() }
+func (j *Judge) Close() {
+	j.ix.Close()
+	j.old.close()
+}
 
 // EvidenceEvent 는 사람이 확인할 사건의 근거다. 원장에 없는 인용과 설명이 여기에만 있다.
 type EvidenceEvent struct {
@@ -348,8 +361,31 @@ func (j *Judge) confirm(ctx context.Context, s *Session, sj *ledger.SessionJudge
 	}
 	cwd := s.cwd(when)
 	// 범위는 그때 훅이 썼을 것과 같아야 한다. 좁으면 있는 항목을 못 찾아 "미등록"이 된다.
-	res, err := lookup.Find(j.ix, j.cfg, lookup.Query{Text: fe.Description, Scopes: claudecode.Scopes(j.cfg, cwd),
-		Limit: c.Candidates, Budget: math.MaxInt32, Today: when.Seen.Local().Format(time.DateOnly)})
+	q := lookup.Query{Text: fe.Description, Scopes: claudecode.Scopes(j.cfg, cwd),
+		Limit: c.Candidates, Budget: math.MaxInt32, Today: when.Seen.Local().Format(time.DateOnly)}
+	res, err := lookup.Find(j.ix, j.cfg, q)
+	if err != nil {
+		return "search", err
+	}
+	// 지금은 지워진 항목도 그때 있었으면 막을 수 있던 것이다. 빼면 "미등록"이 된다. 글은 그때의 것을 쓴다.
+	find := func(id string) *item.Item {
+		if g := j.reg.gone[id]; g != nil && j.items[id] == nil {
+			return g.text(when.Seen)
+		}
+		return j.items[id]
+	}
+	// absent 는 지금 없는 항목이 그때도 없었는가다. 생긴 때를 몰라도 앞서 전달됐으면 있었다.
+	absent := func(id string) bool {
+		g := j.reg.gone[id]
+		if g == nil || j.items[id] != nil {
+			return false
+		}
+		yes, known := g.existed(when.Seen)
+		_, given := lastBefore(s.delivered[id], when.Seen)
+		return !yes && (known || !given)
+	}
+	q.Limit = math.MaxInt32 // 그때 없던 것을 걸러낸 뒤에 위에서부터 자른다
+	past, err := j.old.find(j.cfg, q, func(id string) bool { return !absent(id) })
 	if err != nil {
 		return "search", err
 	}
@@ -367,8 +403,8 @@ func (j *Judge) confirm(ctx context.Context, s *Session, sj *ledger.SessionJudge
 	}
 	var then, later, unfit []*item.Item
 	add := func(id string) {
-		it := j.items[id]
-		if it == nil || slices.Contains(then, it) || slices.Contains(later, it) || slices.Contains(unfit, it) {
+		it := find(id)
+		if it == nil || absent(id) || slices.Contains(then, it) || slices.Contains(later, it) || slices.Contains(unfit, it) {
 			return
 		}
 		switch {
@@ -382,6 +418,9 @@ func (j *Judge) confirm(ctx context.Context, s *Session, sj *ledger.SessionJudge
 	}
 	for _, h := range res.Items {
 		add(h.ID)
+	}
+	for _, id := range past {
+		add(id)
 	}
 	for id := range s.delivered { // 검색이 놓쳤어도 이 세션이 받은 항목은 모두 후보다. 1차가 고른 항목도 여기 든다
 		add(id)
@@ -400,18 +439,35 @@ func (j *Judge) confirm(ctx context.Context, s *Session, sj *ledger.SessionJudge
 	e.Real, e.SecondItem, e.SecondLater, e.Reason = a.Real, a.Item, a.Later, a.Reason
 	e.Unfit = len(unfit)
 	// 그 행동을 막을 수 없었던 항목을 고른 1차의 선택은 무효다. 갈린 것으로 치지 않고 2차의 답을 그대로 쓴다.
-	if it := j.items[fe.Item]; it != nil && registeredLater(fe.Item) {
-		e.FirstVoid = ledger.VoidRegisteredLater
-	} else if it != nil && !fits(it) {
-		e.FirstVoid = ledger.VoidNotApplicable
-	}
 	in := func(l []*item.Item, id string) bool {
 		return slices.ContainsFunc(l, func(it *item.Item) bool { return it.ID == id })
+	}
+	// 두 답이 고른 id 가 달라도, 하나가 다른 하나에 합쳐진 것이면 같은 항목이다.
+	second := a.Item
+	if second == "" && in(later, a.Later) {
+		second = a.Later
+	}
+	same := fe.Item != "" && second != "" && second != fe.Item && j.reg.final(second) == j.reg.final(fe.Item)
+	if it := find(fe.Item); it != nil {
+		switch {
+		case registeredLater(fe.Item):
+			e.FirstVoid = ledger.VoidRegisteredLater
+		case absent(fe.Item) && !same:
+			e.FirstVoid = ledger.VoidRemovedEarlier
+		case !fits(it):
+			e.FirstVoid = ledger.VoidNotApplicable
+		}
 	}
 	offered := a.Item == "" || in(then, a.Item) || in(later, a.Item)
 	void := e.FirstVoid != ""
 	pick, agree := a.Item, void || fe.Item == ""
 	switch {
+	case same && !void:
+		// 앞서 전달된 쪽으로 센다. 2차가 고른 것이 전달되지 않았으면, 1차의 것은 그때 있던 항목이므로 그것을 쓴다.
+		pick, agree = second, true
+		if _, ok := lastBefore(s.known(second, when), when.Began); !ok {
+			pick = fe.Item
+		}
 	case in(then, a.Item):
 		// 1차는 전달된 항목만 보았다. 그래서 1차가 "없음"이라 하고 2차가 1차에 없던 항목을 고른 것은 갈린 것이 아니다.
 		agree = void || a.Item == fe.Item || (fe.Item == "" && !saw[a.Item])
@@ -422,7 +478,7 @@ func (j *Judge) confirm(ctx context.Context, s *Session, sj *ledger.SessionJudge
 		// 까닭만 나눠 적고 갈래는 바꾸지 않는다. 적용 대상이 아니라는 답은 항목의 문구가 모호한 탓일 수도, 판정의 오류일 수도 있어 사람이 가린다.
 		e.Bucket = ledger.BucketDisputed
 		for _, id := range []string{fe.Item, pick} {
-			if j.items[id] != nil && !slices.Contains(e.Picks, id) { // 없는 id 는 모델이 지어낸 글일 수 있어 원장에 적지 않는다
+			if find(id) != nil && !slices.Contains(e.Picks, id) { // 없는 id 는 모델이 지어낸 글일 수 있어 원장에 적지 않는다
 				e.Picks = append(e.Picks, id)
 			}
 		}
@@ -446,9 +502,9 @@ func (j *Judge) confirm(ctx context.Context, s *Session, sj *ledger.SessionJudge
 		}
 		return "", nil
 	}
-	e.Item = pick
+	e.Item, e.Removed = pick, j.items[pick] == nil && j.reg.gone[pick] != nil
 	got := map[string][]delivery{pick: s.known(pick, when)}
-	e.Bucket, e.Why, e.ItemChanged = classify(j.items[pick], action, len(then)+len(later), got, j.reg)
+	e.Bucket, e.Why, e.ItemChanged = classify(find(pick), action, len(then)+len(later), got, j.reg)
 	e.LookupOnly = e.Bucket == ledger.BucketDelivered && !hooked(got[pick], action.Began)
 	if action != nil && e.Bucket != ledger.BucketDelivered {
 		if _, ok := lastBefore(s.delivered[pick], action.Began); ok {

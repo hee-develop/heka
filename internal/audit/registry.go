@@ -2,8 +2,6 @@ package audit
 
 import (
 	"context"
-	"os/exec"
-	"path"
 	"slices"
 	"strings"
 	"time"
@@ -16,10 +14,16 @@ import (
 // registry 는 항목이 언제 등록됐는지를 안다.
 // exact 는 원장의 등록 줄이 말하는 시각이고, by 는 git 이력에 그 파일이 처음 담긴 시각이다.
 // 커밋은 등록보다 늦을 수 있으므로 by 는 "늦어도 이때는 있었다"만 말한다.
-type registry struct{ exact, by map[string]time.Time }
+// gone 은 지금은 지워진 항목이다. err 는 이력을 읽지 못한 까닭이고, 이때 gone 은 비어 있다.
+type registry struct {
+	exact, by map[string]time.Time
+	gone      map[string]*removed
+	err       error
+}
 
+// newRegistry 는 원장과 데이터 저장소의 이력을 읽는다. git 은 세션 수와 상관없이 두 번만 부른다.
 func newRegistry(home string, rows []ledger.Row) registry {
-	r := registry{map[string]time.Time{}, map[string]time.Time{}}
+	r := registry{exact: map[string]time.Time{}, by: map[string]time.Time{}}
 	for _, row := range rows {
 		if row.Event == "add" && row.Moment == "added" && len(row.Injected) > 0 {
 			earliest(r.exact, row.Injected[0].ID, parseTS(row.TS))
@@ -27,20 +31,30 @@ func newRegistry(home string, rows []ledger.Row) registry {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "git", "-C", home, "log", "--no-renames", "--diff-filter=A", "--relative",
-		"--format=%x00%cI", "--name-only", "--", "items").Output()
+	cs, err := history(ctx, home)
 	if err != nil {
-		return r // git 저장소가 아니면 원장만 쓴다
+		r.err = err // git 저장소가 아니면 원장만 쓴다
+		return r
 	}
-	var at time.Time
-	for _, l := range strings.Split(string(out), "\n") {
-		if ts, ok := strings.CutPrefix(l, "\x00"); ok {
-			at = parseTS(ts)
-		} else if id, ok := strings.CutSuffix(path.Base(l), ".md"); ok && path.Dir(l) == "items" && !at.IsZero() {
-			earliest(r.by, id, at)
+	for _, c := range cs {
+		if c.added {
+			earliest(r.by, c.id, c.at)
 		}
 	}
+	r.gone, r.err = exhume(ctx, home, cs, rows)
 	return r
+}
+
+// final 은 지워진 항목의 내용이 끝내 합쳐진 항목이다. 합쳐진 것이 아니면 그 id 그대로다.
+func (r registry) final(id string) string {
+	for range r.gone { // 서로를 가리켜도 끝난다
+		g := r.gone[id]
+		if g == nil || !g.rel.merged {
+			break
+		}
+		id = g.rel.into
+	}
+	return id
 }
 
 // before 는 항목이 t 전에 등록돼 있었는가다. 알 수 없으면 known 이 거짓이다.

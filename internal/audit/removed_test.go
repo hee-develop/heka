@@ -1,0 +1,44 @@
+package audit
+
+import (
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/hee-develop/heka/internal/ledger"
+)
+
+func decided(moment, added, target string) ledger.Row {
+	return ledger.Row{Event: "review", Moment: moment, Injected: []ledger.Injected{{ID: added}, {ID: target}}}
+}
+
+// 합쳐진 항목이 다시 합쳐졌으면 끝까지 따라가고, 대체된 곳에서는 멈춘다. 서로를 가리켜도 끝난다.
+func TestMergedFollowsTheChain(t *testing.T) {
+	got := Merged(t.TempDir(), []ledger.Row{decided("merge", "a", "b"), decided("merge", "b", "c"), decided("drop-new", "c", "d"), decided("drop-old", "f", "e"), decided("keep", "g", "h")})
+	if s := fmt.Sprint(got); s != "map[a:c b:c]" {
+		t.Errorf("합침 = %s", s)
+	}
+	Merged(t.TempDir(), []ledger.Row{decided("merge", "a", "b"), decided("merge", "b", "a")})
+	// 다시 만들어 다른 까닭으로 지웠으면 앞의 관계는 끝난 것이다.
+	again := []ledger.Row{decided("merge", "a", "b"), {Event: "retire", Injected: []ledger.Injected{{ID: "a"}}}}
+	if got := Merged(t.TempDir(), again); len(got) != 0 {
+		t.Errorf("지운 뒤의 관계 = %v", got)
+	}
+}
+
+// 지웠다가 다시 만든 항목은 그 사이에는 없었다.
+func TestRemovedLives(t *testing.T) {
+	at := func(d int) time.Time { return time.Date(2026, 12, d, 0, 0, 0, 0, time.UTC) }
+	r := &removed{life: []lifeEvent{{at(2), true}, {at(4), false}, {at(6), true}, {at(8), false}, {at(9), false}}}
+	got := ""
+	for _, d := range []int{1, 3, 5, 7, 10} {
+		yes, known := r.existed(at(d))
+		got += fmt.Sprint(yes, known, " ")
+	}
+	if want := "false false true true false true true true false true "; got != want {
+		t.Errorf("있던 때 = %s", got)
+	}
+	if !r.end().Equal(at(8)) {
+		t.Errorf("지워진 때 = %s", r.end())
+	}
+}

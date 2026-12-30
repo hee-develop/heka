@@ -152,6 +152,11 @@ func Parse(path string) (*Item, error) {
 	if err != nil {
 		return nil, err
 	}
+	return ParseBytes(path, raw), nil
+}
+
+// ParseBytes 는 이미 읽은 항목의 글을 해석한다. path 는 파일 이름을 견주고 알리는 데만 쓴다.
+func ParseBytes(path string, raw []byte) *Item {
 	sum := sha256.Sum256(raw)
 	it := &Item{File: path, Hash: hex.EncodeToString(sum[:])[:16]}
 	add := func(level, format string, a ...any) {
@@ -161,28 +166,28 @@ func Parse(path string) (*Item, error) {
 	head, body, ok := splitFrontMatter(string(raw))
 	if !ok {
 		add(Error, "머리말(---)이 없음")
-		return it, nil
+		return it
 	}
 	it.Body = body
 	var root yaml.Node
 	if err := yaml.Unmarshal([]byte(head), &root); err != nil {
 		add(Error, "머리말 YAML 해석 실패: %v", err)
-		return it, nil
+		return it
 	}
 	if root.Kind == 0 || len(root.Content) == 0 || root.Content[0].Kind != yaml.MappingNode {
 		add(Error, "머리말 YAML 해석 실패: 키-값 목록이어야 함")
-		return it, nil
+		return it
 	}
 	m := root.Content[0]
 	if err := m.Decode(it); err != nil {
 		add(Error, "머리말 YAML 해석 실패: %v", err)
-		return it, nil
+		return it
 	}
 	for _, k := range unknownKeys(m, known, "") {
 		add(Warn, "모르는 머리말 키: %s", k)
 	}
 	it.validate(m, add)
-	return it, nil
+	return it
 }
 
 func (it *Item) validate(m *yaml.Node, add func(level, format string, a ...any)) {

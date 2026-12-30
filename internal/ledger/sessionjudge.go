@@ -45,6 +45,7 @@ var NotAppliedScopes = []string{ScopeModel, ScopeAgent, ScopeRepo, ScopeAction, 
 // 1차가 고른 항목을 무효로 본 까닭이다. 이때는 2차의 답을 그대로 쓴다.
 const (
 	VoidRegisteredLater = "registered_later" // 그 행동 뒤에 등록된 항목
+	VoidRemovedEarlier  = "removed_earlier"  // 그 행동 전에 지워진 항목
 	VoidNotApplicable   = "not_applicable"   // 범위·저장소·에이전트 조건이 맞지 않는 항목
 )
 
@@ -82,6 +83,7 @@ type JudgedEvent struct {
 	LateAction     bool     `json:"late_action,omitempty"`      // 교정을 보낸 뒤에 시작한 행동을 1차가 가리켜, 행동을 모르는 것으로 둠
 	UnseenAction   bool     `json:"unseen_action,omitempty"`    // 1차가 다른 가지의 행동을 가리켜, 행동을 모르는 것으로 둠
 	UnseenDelivery bool     `json:"unseen_delivery,omitempty"`  // 항목이 되감아 버린 가지에서만 전달돼, 전달된 것으로 세지 않음
+	Removed        bool     `json:"item_removed,omitempty"`     // 사건을 다루는 항목이 판정할 때 이미 지워져 있었음
 	LookupOnly     bool     `json:"lookup_only,omitempty"`      // 전달됐는데 위반인데, 훅이 넣은 적 없이 에이전트가 조회로만 봄
 	ItemChanged    bool     `json:"item_changed,omitempty"`     // 전달한 뒤에 항목 파일이 바뀜. 전달한 글이 지금 글과 다를 수 있다
 }

@@ -19,19 +19,31 @@ const (
 	scopeOut                    // 적용 대상이 아닌 모델이다. 빼서 따로 보인다
 )
 
-// modelScope 는 항목 → 그 항목을 셀 본체 모델의 글롭이다.
-type modelScope map[string][]string
+// modelScope 는 항목마다 셀 본체 모델의 글롭이다. merged 는 지워진 항목 → 합쳐진 항목이다.
+type modelScope struct {
+	globs  map[string][]string
+	merged map[string]string
+}
 
-func newModelScope(list []config.ModelScope) modelScope {
-	m := modelScope{}
+func newModelScope(list []config.ModelScope, merged map[string]string) modelScope {
+	m := modelScope{map[string][]string{}, merged}
 	for _, x := range list {
-		m[x.Item] = x.Models
+		m.globs[x.Item] = x.Models
 	}
 	return m
 }
 
+// at 은 항목에 걸린 글롭이다. 지워진 항목은 제 id 에 적힌 것이 없으면 합쳐진 항목의 것을 따른다.
+func (m modelScope) at(id string) ([]string, bool) {
+	if g, ok := m.globs[id]; ok {
+		return g, true
+	}
+	g, ok := m.globs[m.merged[id]]
+	return g, ok
+}
+
 func (m modelScope) of(id, model string) scoping {
-	globs, ok := m[id]
+	globs, ok := m.at(id)
 	switch {
 	case !ok:
 		return scopeIn
@@ -48,7 +60,7 @@ func (m modelScope) of(id, model string) scoping {
 func (m modelScope) event(s *Session, e ledger.JudgedEvent) scoping {
 	ids := picks(e)
 	if len(ids) == 0 {
-		if len(m) > 0 && e.Bucket == ledger.BucketDisputed && e.Why != ledger.WhyBadRef && len(s.Judged.Models) == 0 {
+		if len(m.globs) > 0 && e.Bucket == ledger.BucketDisputed && e.Why != ledger.WhyBadRef && len(s.Judged.Models) == 0 {
 			return scopeUnknown // 고른 항목을 적지 않던 때의 불일치다
 		}
 		return scopeIn
@@ -64,7 +76,7 @@ func (m modelScope) event(s *Session, e ledger.JudgedEvent) scoping {
 // 다만 그 항목의 사건이나 불일치 가운데 모델을 모르는 것이 있으면 그것을 센 것과 맞춰 판정도 센다.
 // 도중에 모델이 바뀐 세션이면 그 항목의 사건(없으면 불일치)을 보고, 그것이 모두 대상 밖일 때만 뺀다.
 func (m modelScope) item(s *Session, it ledger.JudgedItem) scoping {
-	if _, ok := m[it.ID]; !ok {
+	if _, ok := m.at(it.ID); !ok {
 		return scopeIn
 	}
 	names := s.models()

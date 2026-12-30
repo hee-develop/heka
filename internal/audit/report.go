@@ -111,6 +111,8 @@ type Bucket struct {
 	Both           int      `json:"also_violation"`        // 사용자 교정 가운데 위반으로도 잡힌 것
 	Unmerged       int      `json:"same_action_unmerged"`  // 교정과 위반이 함께 남은 행동의 수. 한쪽에 항목이 없어 합치지 못한 것이라, 같은 잘못이 두 건일 수 있다
 	FirstVoid      int      `json:"first_void"`            // 찾은 것(사건과 불일치) 가운데 1차의 항목 선택이 무효라 2차의 답을 쓴 것
+	VoidRemoved    int      `json:"first_void_removed"`    // first_void 가운데 그 행동 전에 지워진 항목을 고른 것
+	Removed        int      `json:"removed_item"`          // incidents 가운데 다루는 항목이 판정할 때 이미 지워져 있던 것
 	VoidLater      int      `json:"first_void_later"`      // first_void 가운데 그 행동 뒤에 등록된 항목을 고른 것
 	Unfit          int      `json:"unfit_candidates"`      // 조건이 맞지 않아 2차 후보에서 뺀 항목. 찾은 것마다 센 합이다
 	OutOfScope     int      `json:"out_of_scope"`          // 적용 대상이 아닌 모델(설정의 model_scope)의 사건. 위의 어느 수에도 들지 않는다
@@ -133,8 +135,11 @@ func (b *Bucket) event(e ledger.JudgedEvent) {
 	}
 	if e.FirstVoid != "" {
 		b.FirstVoid++
-		if e.FirstVoid == ledger.VoidRegisteredLater {
+		switch e.FirstVoid {
+		case ledger.VoidRegisteredLater:
 			b.VoidLater++
+		case ledger.VoidRemovedEarlier:
+			b.VoidRemoved++
 		}
 	}
 	switch e.Bucket {
@@ -173,6 +178,9 @@ func (b *Bucket) event(e ledger.JudgedEvent) {
 		return
 	}
 	b.Incidents++
+	if e.Removed {
+		b.Removed++
+	}
 	if e.AlsoViolation {
 		b.Both++
 	}
@@ -258,7 +266,8 @@ type Options struct {
 	MinCoverage int
 	Version     int
 	Scope       []config.ModelScope
-	NoSuchItems []string // Scope 에 적혔지만 없는 항목
+	NoSuchItems []string          // Scope 에 적혔지만 없는 항목
+	Merged      map[string]string // 지워진 항목 → 합쳐진 항목. Scope 가 옛 id 에도 걸리게 한다
 }
 
 type span struct {
@@ -335,7 +344,7 @@ func zone(loc *time.Location, now time.Time) string {
 func Aggregate(sc Scanned, o Options) Report {
 	r := Report{Zone: zone(sc.Range.loc(), time.Now()), Failures: []Failure{}, Since: sc.Range.Since, Until: sc.Range.Until, By: o.By, Split: o.Split, Warnings: []string{}, Items: []ItemCount{},
 		Versions: map[int]int{}, Excluded: sc.Excluded, Scope: o.Scope}
-	scope, dropped := newModelScope(o.Scope), outOfScope{}
+	scope, dropped := newModelScope(o.Scope, o.Merged), outOfScope{}
 	counted := map[string]bool{} // 대상 밖이 아니어서 센 것이 있는 항목
 	var seen []string            // 집계한 세션의 본체 모델
 	total := []*span{{b: Bucket{Label: "전체"}, rg: sc.Range}}
@@ -579,7 +588,7 @@ func (r *Report) warn(o Options) {
 func (r *Report) warnScope(o Options, seen []string, counted map[string]bool) {
 	add := func(f string, a ...any) { r.Warnings = append(r.Warnings, fmt.Sprintf(f, a...)) }
 	if len(o.NoSuchItems) > 0 {
-		add("session_judge.model_scope 에 적힌 항목이 없습니다: %s. 이 설정은 아무것도 빼지 않습니다.", strings.Join(o.NoSuchItems, ", "))
+		add("session_judge.model_scope 에 적힌 항목이 없습니다: %s. 지워진 항목이면 그 id 로 판정된 것에만 걸리고, 잘못 적었으면 아무것도 빼지 않습니다.", strings.Join(o.NoSuchItems, ", "))
 	}
 	slices.Sort(seen)
 	if seen = slices.Compact(seen); len(seen) > 0 { // 모델을 하나도 모르면 빠지는 것도 없다
@@ -636,7 +645,8 @@ func (r Report) Text() string {
 		}
 		fmt.Fprintf(&b, "- 불일치의 까닭: %s\n", why)
 	}
-	fmt.Fprintf(&b, "- 1차 선택 무효 %d: 그 행동 뒤에 등록된 항목을 고름 %d, 조건이 맞지 않는 항목을 고름 %d. 2차의 답을 썼다\n", t.FirstVoid, t.VoidLater, t.FirstVoid-t.VoidLater)
+	fmt.Fprintf(&b, "- 1차 선택 무효 %d: 그 행동 뒤에 등록된 항목을 고름 %d, 그 행동 전에 지워진 항목을 고름 %d, 조건이 맞지 않는 항목을 고름 %d. 2차의 답을 썼다\n", t.FirstVoid, t.VoidLater, t.VoidRemoved, t.FirstVoid-t.VoidLater-t.VoidRemoved)
+	fmt.Fprintf(&b, "- 지금은 지워진 항목이 다루는 사건: %d. 그 행동 때는 있던 항목이다\n", t.Removed)
 	fmt.Fprintf(&b, "- 조건이 맞지 않아 후보에서 뺀 항목 %d (찾은 것마다 센 합)\n", t.Unfit)
 	fmt.Fprintf(&b, "- 전달됐는데 위반 %d 가운데 전달 뒤 항목이 바뀐 것: %d\n", t.Delivered, t.Changed)
 	fmt.Fprintf(&b, "- 전달됐는데 위반 %d 가운데 훅이 넣은 적 없이 조회로만 본 것: %d\n", t.Delivered, t.LookupOnly)
