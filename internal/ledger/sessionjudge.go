@@ -76,6 +76,7 @@ type JudgedEvent struct {
 	AlsoViolation bool   `json:"also_violation,omitempty"`   // 교정인데 위반으로도 잡힘
 	FirstVoid     string `json:"first_void,omitempty"`       // 1차의 항목 선택을 무효로 본 까닭
 	Unfit         int    `json:"unfit_candidates,omitempty"` // 조건이 맞지 않아 2차 후보에서 뺀 항목의 수
+	LateAction    bool   `json:"late_action,omitempty"`      // 교정을 보낸 뒤에 시작한 행동을 1차가 가리켜, 행동을 모르는 것으로 둠
 	LookupOnly    bool   `json:"lookup_only,omitempty"`      // 전달됐는데 위반인데, 훅이 넣은 적 없이 에이전트가 조회로만 봄
 	ItemChanged   bool   `json:"item_changed,omitempty"`     // 전달한 뒤에 항목 파일이 바뀜. 전달한 글이 지금 글과 다를 수 있다
 }

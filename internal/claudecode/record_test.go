@@ -75,3 +75,28 @@ func TestReadRecordRejection(t *testing.T) {
 		}
 	}
 }
+
+// 한 메시지의 두 도구 호출 사이에 사용자의 말이 적혀도, 모델은 그 메시지를 다 쓴 뒤에야 보았다. 토막은 보인 순서로 놓는다.
+func TestReadRecordOrdersBySeen(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "s.jsonl")
+	call := func(uuid, ts, id string) string {
+		return `{"type":"assistant","uuid":"` + uuid + `","timestamp":"` + ts + `","message":{"id":"msg","content":[{"type":"tool_use","id":"` + id + `","name":"Bash","input":{}}]}}`
+	}
+	body := strings.Join([]string{call("a1", "2026-12-01T10:00:00Z", "t1"),
+		`{"type":"user","uuid":"u2","timestamp":"2026-12-01T10:00:05Z","message":{"content":"잠깐"}}`,
+		call("a3", "2026-12-01T10:00:06Z", "t2")}, "\n")
+	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rec, err := ReadRecord(p, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := ""
+	for _, e := range rec.Entries {
+		got += e.UUID + " "
+	}
+	if got != "a1 a3 u2 " {
+		t.Errorf("순서 = %s", got)
+	}
+}

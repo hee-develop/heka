@@ -95,6 +95,7 @@ type Bucket struct {
 	NoneMatched  int      `json:"unregistered_none_matched"` // unregistered 가운데 후보가 모두 아니라고 한 것
 	TimeUnknown  int      `json:"time_unknown"`
 	NoAction     int      `json:"time_unknown_no_action"` // time_unknown 가운데 잘못한 행동을 가리키지 못한 것
+	LateAction   int      `json:"late_action"`            // 찾은 것(사건과 불일치) 가운데 교정을 보낸 뒤에 시작한 행동을 가리켜 그 지목을 무효로 한 것
 	Disputed     int      `json:"disputed"`
 	FirstMissed  int      `json:"disputed_first_missed"`                // disputed 가운데 1차가 놓친 전달된 항목을 2차가 고른 것
 	DisputedBy   counts   `json:"disputed_by,omitempty"`                // disputed 의 까닭 → 수
@@ -114,6 +115,9 @@ type Bucket struct {
 
 func (b *Bucket) event(e ledger.JudgedEvent) {
 	b.Unfit += e.Unfit
+	if e.LateAction {
+		b.LateAction++
+	}
 	if e.FirstVoid != "" {
 		b.FirstVoid++
 		if e.FirstVoid == ledger.VoidRegisteredLater {
@@ -534,6 +538,7 @@ func (r Report) Text() string {
 	fmt.Fprintf(&b, "- 미등록 %d: 후보가 없던 것 %d, 후보가 모두 아니라고 한 것 %d, 행동 뒤에 등록된 것 %d. 검색이 찾지 못한 항목이 섞일 수 있다\n",
 		t.Unregistered, t.NoCandidate, t.NoneMatched, t.Unregistered-t.NoCandidate-t.NoneMatched)
 	fmt.Fprintf(&b, "- 기준 모름 %d: 잘못한 행동을 가리키지 못함 %d, 등록 시각을 모름 %d\n", t.TimeUnknown, t.NoAction, t.TimeUnknown-t.NoAction)
+	fmt.Fprintf(&b, "- 1차가 교정을 보낸 뒤에 시작한 행동을 가리켜 무효로 한 것 %d (행동 모름으로 두었고, 찾은 것마다 센 합이다)\n", t.LateAction)
 	v := t.Items
 	fmt.Fprintf(&b, "- 전달된 필수 항목: 지킴 %d, 어김 %d, 갈림 %d, 해당 없음 %d, 답 없음 %d\n", v.Kept, v.Violated, v.Split, v.NA, v.Unanswered)
 	fmt.Fprintf(&b, "- 제외: %s\n", r.Excluded.Text())

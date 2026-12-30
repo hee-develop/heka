@@ -241,6 +241,9 @@ func (j *Judge) judge(ctx context.Context, s *Session, sj *ledger.SessionJudge, 
 			if act > at || (act >= 0 && entries[act].Kind == claudecode.EntryUser) {
 				act = -1 // 드러난 뒤의 것이나 사용자의 말은 잘못한 행동일 수 없다
 			}
+			if act >= 0 && fe.Kind == ledger.KindUserCorrection && entries[act].Began.After(entries[at].Time) {
+				act, e.LateAction = -1, true // 교정을 보낼 때 아직 없던 행동은 그 교정이 고친 잘못일 수 없다
+			}
 			e.UUID, e.TS = entries[at].UUID, formatTS(entries[at].Time)
 			if act >= 0 {
 				e.Action, e.TS = entries[act].UUID, formatTS(entries[act].Time)
@@ -276,6 +279,7 @@ func merge(events []EvidenceEvent, e EvidenceEvent) []EvidenceEvent {
 	}
 	o.AlsoViolation = both
 	o.Unfit = max(o.Unfit, e.Unfit)
+	o.LateAction = o.LateAction || e.LateAction
 	if o.FirstVoid == "" {
 		o.FirstVoid = e.FirstVoid
 	}
@@ -295,21 +299,21 @@ func (j *Judge) confirm(ctx context.Context, s *Session, sj *ledger.SessionJudge
 	cwd := s.cwd(when)
 	// 범위는 그때 훅이 썼을 것과 같아야 한다. 좁으면 있는 항목을 못 찾아 "미등록"이 된다.
 	res, err := lookup.Find(j.ix, j.cfg, lookup.Query{Text: fe.Description, Scopes: claudecode.Scopes(j.cfg, cwd),
-		Limit: c.Candidates, Budget: math.MaxInt32, Today: when.Time.Local().Format(time.DateOnly)})
+		Limit: c.Candidates, Budget: math.MaxInt32, Today: when.Seen.Local().Format(time.DateOnly)})
 	if err != nil {
 		return "search", err
 	}
 	// 그때 없던 항목은 막을 수 없었다. 나중 항목이 더 꼭 맞아도 그때 있던 항목을 밀어내지 않게 따로 묻는다.
 	registeredLater := func(id string) bool {
-		if _, ok := lastBefore(s.delivered[id], when.Began); ok {
+		if _, ok := lastBefore(s.delivered[id], when.Seen); ok {
 			return false
 		}
-		yes, known := j.reg.before(id, when.Began)
+		yes, known := j.reg.before(id, when.Seen)
 		return known && !yes
 	}
 	// 훅이 그 행동 전에 넣은 항목은 넣었다는 사실이 걸린다는 증거다. 어긴 폴더가 조건 밖이어도 뺄 수 없다.
 	fits := func(it *item.Item) bool {
-		return hooked(s.delivered[it.ID], when.Began) || applies(j.cfg, it, cwd)
+		return hooked(s.delivered[it.ID], when.Seen) || applies(j.cfg, it, cwd)
 	}
 	var then, later, unfit []*item.Item
 	add := func(id string) {
@@ -368,16 +372,16 @@ func (j *Judge) confirm(ctx context.Context, s *Session, sj *ledger.SessionJudge
 		// 까닭만 나눠 적고 갈래는 바꾸지 않는다. 적용 대상이 아니라는 답은 항목의 문구가 모호한 탓일 수도, 판정의 오류일 수도 있어 사람이 가린다.
 		e.Bucket = ledger.BucketDisputed
 		scope := ""
-		if !void && a.Item != fe.Item {
+		if !void && a.Item == "" { // 다른 항목을 골랐으면 그것이 갈린 까닭이다
 			scope = a.notApplied(fe.Item)
 		}
 		switch {
+		case !offered:
+			e.Why = ledger.WhyBadAnswer
 		case scope != "" && (*a.Real || fe.Kind == ledger.KindRuleViolation): // 걸리지 않는 규칙은 어길 수 없으므로 위반이 아니라는 답과 함께 온다
 			e.Why, e.NotApplied = ledger.WhyNotApplicable, scope
 		case !*a.Real:
 			e.Why = ledger.WhyNotReal
-		case !offered:
-			e.Why = ledger.WhyBadAnswer
 		case fe.Item == "":
 			e.Why = ledger.WhyFirstMissed
 		case a.Item == "":

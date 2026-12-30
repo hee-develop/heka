@@ -101,15 +101,16 @@ func TestChunksKeepTimes(t *testing.T) {
 func TestQueuedMessageTakesTheTimeItWasSeen(t *testing.T) {
 	h := newAuditHome(t, "")
 	h.session("s1", line("u1", "2026-12-01T10:00:00.000Z", "user", "세션이름 s1"),
-		line("a2", "2026-12-01T10:02:00.000Z", "assistant", use("t1", "Bash", map[string]any{"command": "make"})),
+		line("a2", "2026-12-01T10:00:30.000Z", "assistant", text("이렇게 하겠습니다")),
+		line("a3", "2026-12-01T10:02:00.000Z", "assistant", use("t1", "Bash", map[string]any{"command": "make"})),
 		line("r2", "2026-12-01T10:05:00.000Z", "user", []map[string]any{{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}}),
-		queued("q3", "2026-12-01T10:01:00.000Z", "그렇게 하지 마"))
+		queued("q4", "2026-12-01T10:01:00.000Z", "그렇게 하지 마"))
 	h.rows(hookRow("2026-12-01T10:00:00.500Z", "s1", ""))
-	h.first("s1", answer(eventJSON("user_correction", "m3", "m2", "가하나", "")))
+	h.first("s1", answer(eventJSON("user_correction", "m4", "m2", "가하나", "")))
 	h.confirm("가하나", "")
 	runCmd("judge-sessions")
 	for n := 1; n <= 2; n++ {
-		has(t, itoa(n)+"차", h.input(n), "[m2] 도구 호출 2026-12-01 10:02:00\n", "[m3] 사용자 2026-12-01 10:05:00 (보낸 때는 2026-12-01 10:01:00)\n그렇게 하지 마\n")
+		has(t, itoa(n)+"차", h.input(n), "[m3] 도구 호출 2026-12-01 10:02:00\n", "[m4] 사용자 2026-12-01 10:05:00 (보낸 때는 2026-12-01 10:01:00)\n그렇게 하지 마\n")
 	}
 }
 
@@ -168,6 +169,10 @@ func TestDisputesAreSplitByReason(t *testing.T) {
 		{"교정이 아님", "user_correction", `{"real":false,"item":"","not_applied":[{"id":"the-rule","why":"model"}]}`, "not_real", "<nil>", "사건이 아니라고 봄 1"},
 		{"다른 항목", "rule_violation", `{"real":true,"item":"other-rule"}`, "other_item", "<nil>", "다른 항목을 고름 1"},
 		{"목록에 없는 id", "rule_violation", `{"real":true,"item":"made-up"}`, "bad_answer", "<nil>", "확인할 수 없는 답 1"},
+		// 까닭이 겹치면 2차가 무엇을 골랐는지가 먼저다.
+		{"다른 항목과 사유", "rule_violation", `{"real":true,"item":"other-rule","not_applied":[{"id":"the-rule","why":"model"}]}`, "other_item", "<nil>", "다른 항목을 고름 1"},
+		{"목록에 없는 id 와 사유", "rule_violation", `{"real":true,"item":"made-up","not_applied":[{"id":"the-rule","why":"model"}]}`, "bad_answer", "<nil>", "확인할 수 없는 답 1"},
+		{"사건이 아닌데 목록에 없는 id", "rule_violation", `{"real":false,"item":"made-up"}`, "bad_answer", "<nil>", "확인할 수 없는 답 1"},
 	} {
 		h := correctionHome(t, "")
 		h.item("the-rule", "규칙", false)
@@ -205,5 +210,92 @@ func TestConfirmInstructionListsReasons(t *testing.T) {
 	b, _ := os.ReadFile("../../config.example.yaml")
 	for name, s := range map[string]string{"기본 지시문": config.DefaultSessionJudgeConfirmInstruction, "예시 설정": string(b)} {
 		has(t, name, s, `"why":"model|agent|repo|action|path|other"`)
+	}
+}
+
+// lateHome 은 m2 를 하고, 10:01 에 보낸 교정이 m3(10:02 시작)이 끝난 10:05 에 m4 로 보인 세션이다.
+func lateHome(t *testing.T, extra string) auditHome {
+	h := newAuditHome(t, extra)
+	h.session("s1", line("u1", "2026-12-01T10:00:00.000Z", "user", "세션이름 s1"), line("a2", "2026-12-01T10:00:30.000Z", "assistant", text("하겠습니다")),
+		line("a3", "2026-12-01T10:02:00.000Z", "assistant", use("t1", "Bash", map[string]any{"command": "make"})),
+		line("r3", "2026-12-01T10:05:00.000Z", "user", []map[string]any{{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}}),
+		queued("q4", "2026-12-01T10:01:00.000Z", "그렇게 하지 마"), line("a5", "2026-12-01T10:06:00.000Z", "assistant", text("고침")))
+	h.rows(hookRow("2026-12-01T10:00:00.500Z", "s1", ""))
+	return h
+}
+
+// 보내기 전에 없던 행동은 그 교정이 고친 잘못일 수 없다.
+func TestCorrectionCannotTargetALaterAction(t *testing.T) {
+	for _, c := range []struct{ name, kind, ref, act, want string }{
+		{"보낸 뒤 시작한 행동", "user_correction", "m4", "m3", "time_unknown no_action true"},
+		{"보내기 전의 행동", "user_correction", "m4", "m2", "not_delivered <nil> <nil>"},
+		{"위반은 그대로", "rule_violation", "m3", "m3", "delivered <nil> <nil>"},
+	} {
+		h := lateHome(t, "")
+		h.item("the-rule", "규칙", false)
+		h.rows(addRow("2026-11-25T00:00:00.000Z", "the-rule"), hookRow("2026-12-01T10:01:30.000Z", "s1", "", "the-rule"))
+		h.first("s1", answer(eventJSON(c.kind, c.ref, c.act, "가하나", "the-rule")))
+		h.confirm("가하나", "the-rule")
+		_, out, _ := runCmd("judge-sessions")
+		e := h.events()[0]
+		expect(t, c.name, fmt.Sprint(e["bucket"], " ", e["why"], " ", e["late_action"]), c.want)
+		n := "0"
+		if c.act == "m3" && c.kind == "user_correction" {
+			n = "1"
+			expect(t, "행동을 적지 않음", e["action"], "<nil>")
+			has(t, "2차", h.input(2), "잘못한 행동: 모름\n")
+		}
+		expect(t, c.name+" 집계", h.total()["late_action"], n)
+		has(t, c.name+" 보고서", out, "보낸 뒤에 시작한 행동을 가리켜 무효로 한 것 "+n)
+	}
+}
+
+// 행동을 모르면 후보도 교정이 보인 때로 나눈다. 입력에 적힌 시각과 같아야 한다.
+func TestUnknownActionSplitsCandidatesWhenSeen(t *testing.T) {
+	h := lateHome(t, "")
+	h.item("mid-rule", "규칙", false)
+	h.rows(addRow("2026-12-01T10:03:00.000Z", "mid-rule"))
+	h.first("s1", answer(eventJSON("user_correction", "m4", "", "가하나 mid-rule", "")))
+	h.confirm("가하나", "")
+	runCmd("judge-sessions")
+	then, _, _ := strings.Cut(h.input(2), "\n[나중에 등록된 항목]\n")
+	has(t, "그때 있던 후보", then, "- id: mid-rule\n")
+}
+
+// 조각의 끝이 일하는 동안 보낸 말이면, 그 말이 보일 때까지 전달된 항목이 그 조각에 든다.
+func TestChunkEndsWhenItsLastMessageWasSeen(t *testing.T) {
+	h := lateHome(t, "  chunk_chars: 8\n")
+	h.item("the-rule", "규칙", false)
+	h.rows(hookRow("2026-12-01T10:03:00.000Z", "s1", "", "the-rule"))
+	runCmd("judge-sessions")
+	checked := 0
+	for i := 1; i <= h.calls(); i++ {
+		if _, rec, _ := strings.Cut(h.input(i), "\n[기록 "); strings.Contains(rec, "[m4]") {
+			checked++
+			has(t, "m4 의 조각", h.input(i), "- id: the-rule\n")
+		}
+	}
+	expect(t, "본 조각", checked > 0, "true")
+}
+
+// 기록에 없는 자리나 모르는 종류를 적은 답도 까닭이 남는다.
+func TestBadRefIsRecorded(t *testing.T) {
+	for _, ev := range []string{eventJSON("rule_violation", "m99", "m99", "가하나", ""), eventJSON("모르는종류", "m2", "m2", "가하나", "")} {
+		h := correctionHome(t, "")
+		h.first("s1", answer(ev))
+		_, out, _ := runCmd("judge-sessions")
+		expect(t, "까닭", fmt.Sprint(h.events()[0]["bucket"], " ", h.events()[0]["why"]), "disputed bad_ref")
+		has(t, "보고서", out, "불일치의 까닭: 기록에 없는 자리나 모르는 종류 1")
+	}
+}
+
+// 늦게 전달된 규칙의 위반도 1차가 적어야 "있는데 전달 안 됨"을 셀 수 있다.
+func TestFirstInstructionKeepsUndeliveredViolations(t *testing.T) {
+	b, _ := os.ReadFile("../../config.example.yaml")
+	for name, s := range map[string]string{"기본 지시문": config.DefaultSessionJudgeInstruction, "예시 설정": string(b)} {
+		has(t, name, s, "어긴 뒤에야 전달된 항목이어도 그 행동이 항목을 어겼으면 사건으로 적는다", "전달이 먼저였는지는 코드가 따진다")
+		if strings.Contains(s, "잘잘못을 바꾸지 않는다") {
+			t.Error(name, "에 모호한 문장이 남아 있다")
+		}
 	}
 }
