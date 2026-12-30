@@ -60,7 +60,7 @@ func (c *counts) add(k string) {
 var (
 	disputeNames = [][2]string{{ledger.WhyNotApplicable, "적용 대상이 아니라고 봄"}, {ledger.WhyItemDenied, "다루지 않는다고 봄"}, {ledger.WhyOtherItem, "다른 항목을 고름"},
 		{ledger.WhyFirstMissed, "1차가 놓친 항목을 고름"}, {ledger.WhyNotReal, "사건이 아니라고 봄"}, {ledger.WhyBadAnswer, "확인할 수 없는 답"},
-		{ledger.WhyBadRef, "기록에 없는 자리나 모르는 종류"}, {whyUnrecorded, "까닭이 적히지 않음"}}
+		{ledger.WhyUnseenBasis, "에이전트가 보지 못한 말을 근거로 함"}, {ledger.WhyBadRef, "기록에 없는 자리나 모르는 종류"}, {whyUnrecorded, "까닭이 적히지 않음"}}
 	scopeNames = [][2]string{{ledger.ScopeModel, "모델"}, {ledger.ScopeAgent, "역할"}, {ledger.ScopeRepo, "저장소"}, {ledger.ScopeAction, "동작"}, {ledger.ScopePath, "경로"}, {ledger.ScopeOther, "그 밖"}}
 )
 
@@ -79,42 +79,50 @@ func (c counts) text(names [][2]string) string {
 // 사건은 그 사건의 시각으로, 필수 항목의 판정은 세션이 끝난 시각으로 기간에 넣는다.
 // 세션은 활동한 기간마다 센다. 그래서 기간을 넘는 세션이 있으면 기간별 세션 수의 합은 전체보다 크다.
 type Bucket struct {
-	Label        string   `json:"label"`
-	Targets      int      `json:"targets"`               // 대상 세션
-	Judged       int      `json:"judged"`                // 그중 판정한 세션
-	Unreadable   int      `json:"unreadable"`            // 그중 기록을 읽지 못한 세션
-	OnePrompt    int      `json:"unreadable_one_prompt"` // unreadable 가운데 프롬프트가 한 번 이하인 것. 자동 실행이 섞였을 수 있다
-	Coverage     int      `json:"coverage_percent"`
-	Failed       int      `json:"failed"` // 마지막 시도가 실패해 다시 해야 하는 세션
-	Delivered    int      `json:"delivered"`
-	Changed      int      `json:"delivered_changed"`     // delivered 가운데 전달한 뒤에 항목 파일이 바뀐 것
-	LookupOnly   int      `json:"delivered_lookup_only"` // delivered 가운데 훅이 넣은 적 없이 조회로만 본 것
-	NotDelivered int      `json:"not_delivered"`
-	Unregistered int      `json:"unregistered"`
-	NoCandidate  int      `json:"unregistered_no_candidate"` // unregistered 가운데 견줄 후보가 하나도 없던 것
-	NoneMatched  int      `json:"unregistered_none_matched"` // unregistered 가운데 후보가 모두 아니라고 한 것
-	TimeUnknown  int      `json:"time_unknown"`
-	NoAction     int      `json:"time_unknown_no_action"` // time_unknown 가운데 잘못한 행동을 가리키지 못한 것
-	LateAction   int      `json:"late_action"`            // 찾은 것(사건과 불일치) 가운데 교정을 보낸 뒤에 시작한 행동을 가리켜 그 지목을 무효로 한 것
-	Disputed     int      `json:"disputed"`
-	FirstMissed  int      `json:"disputed_first_missed"`                // disputed 가운데 1차가 놓친 전달된 항목을 2차가 고른 것
-	DisputedBy   counts   `json:"disputed_by,omitempty"`                // disputed 의 까닭 → 수
-	NotFor       counts   `json:"disputed_not_applicable_by,omitempty"` // disputed 가운데 2차가 1차의 항목을 적용 대상이 아니라고 본 것: 무엇 때문인가 → 수
-	DisputedRate int      `json:"disputed_percent"`                     // 찾은 것(사건과 불일치) 가운데 불일치
-	Incidents    int      `json:"incidents"`                            // 세 갈래와 기준 모름의 합. 불일치는 넣지 않는다
-	PerSession   float64  `json:"incidents_per_session"`
-	Corrections  int      `json:"user_corrections"`     // incidents 가운데 사용자 교정
-	Violations   int      `json:"rule_violations"`      // incidents 가운데 알려진 규칙 위반
-	Both         int      `json:"also_violation"`       // 사용자 교정 가운데 위반으로도 잡힌 것
-	Unmerged     int      `json:"same_action_unmerged"` // 교정과 위반이 함께 남은 행동의 수. 한쪽에 항목이 없어 합치지 못한 것이라, 같은 잘못이 두 건일 수 있다
-	FirstVoid    int      `json:"first_void"`           // 찾은 것(사건과 불일치) 가운데 1차의 항목 선택이 무효라 2차의 답을 쓴 것
-	VoidLater    int      `json:"first_void_later"`     // first_void 가운데 그 행동 뒤에 등록된 항목을 고른 것
-	Unfit        int      `json:"unfit_candidates"`     // 조건이 맞지 않아 2차 후보에서 뺀 항목. 찾은 것마다 센 합이다
-	Items        Verdicts `json:"items"`
+	Label          string   `json:"label"`
+	Targets        int      `json:"targets"`               // 대상 세션
+	Judged         int      `json:"judged"`                // 그중 판정한 세션
+	Unreadable     int      `json:"unreadable"`            // 그중 기록을 읽지 못한 세션
+	OnePrompt      int      `json:"unreadable_one_prompt"` // unreadable 가운데 프롬프트가 한 번 이하인 것. 자동 실행이 섞였을 수 있다
+	Coverage       int      `json:"coverage_percent"`
+	Failed         int      `json:"failed"` // 마지막 시도가 실패해 다시 해야 하는 세션
+	Delivered      int      `json:"delivered"`
+	Changed        int      `json:"delivered_changed"`     // delivered 가운데 전달한 뒤에 항목 파일이 바뀐 것
+	LookupOnly     int      `json:"delivered_lookup_only"` // delivered 가운데 훅이 넣은 적 없이 조회로만 본 것
+	NotDelivered   int      `json:"not_delivered"`
+	Unregistered   int      `json:"unregistered"`
+	NoCandidate    int      `json:"unregistered_no_candidate"` // unregistered 가운데 견줄 후보가 하나도 없던 것
+	NoneMatched    int      `json:"unregistered_none_matched"` // unregistered 가운데 후보가 모두 아니라고 한 것
+	TimeUnknown    int      `json:"time_unknown"`
+	NoAction       int      `json:"time_unknown_no_action"` // time_unknown 가운데 잘못한 행동을 가리키지 못한 것
+	LateAction     int      `json:"late_action"`            // 찾은 것(사건과 불일치) 가운데 교정을 보낸 뒤에 시작한 행동을 가리켜 그 지목을 무효로 한 것
+	UnseenAction   int      `json:"unseen_action"`          // 찾은 것 가운데 되감기로 갈라진 다른 가지의 행동을 가리켜 그 지목을 무효로 한 것
+	UnseenDelivery int      `json:"unseen_delivery"`        // not_delivered 가운데 되감아 버린 가지에서만 전달된 것
+	Disputed       int      `json:"disputed"`
+	FirstMissed    int      `json:"disputed_first_missed"`                // disputed 가운데 1차가 놓친 전달된 항목을 2차가 고른 것
+	DisputedBy     counts   `json:"disputed_by,omitempty"`                // disputed 의 까닭 → 수
+	NotFor         counts   `json:"disputed_not_applicable_by,omitempty"` // disputed 가운데 2차가 1차의 항목을 적용 대상이 아니라고 본 것: 무엇 때문인가 → 수
+	DisputedRate   int      `json:"disputed_percent"`                     // 찾은 것(사건과 불일치) 가운데 불일치
+	Incidents      int      `json:"incidents"`                            // 세 갈래와 기준 모름의 합. 불일치는 넣지 않는다
+	PerSession     float64  `json:"incidents_per_session"`
+	Corrections    int      `json:"user_corrections"`     // incidents 가운데 사용자 교정
+	Violations     int      `json:"rule_violations"`      // incidents 가운데 알려진 규칙 위반
+	Both           int      `json:"also_violation"`       // 사용자 교정 가운데 위반으로도 잡힌 것
+	Unmerged       int      `json:"same_action_unmerged"` // 교정과 위반이 함께 남은 행동의 수. 한쪽에 항목이 없어 합치지 못한 것이라, 같은 잘못이 두 건일 수 있다
+	FirstVoid      int      `json:"first_void"`           // 찾은 것(사건과 불일치) 가운데 1차의 항목 선택이 무효라 2차의 답을 쓴 것
+	VoidLater      int      `json:"first_void_later"`     // first_void 가운데 그 행동 뒤에 등록된 항목을 고른 것
+	Unfit          int      `json:"unfit_candidates"`     // 조건이 맞지 않아 2차 후보에서 뺀 항목. 찾은 것마다 센 합이다
+	Items          Verdicts `json:"items"`
 }
 
 func (b *Bucket) event(e ledger.JudgedEvent) {
 	b.Unfit += e.Unfit
+	if e.UnseenAction {
+		b.UnseenAction++
+	}
+	if e.UnseenDelivery {
+		b.UnseenDelivery++
+	}
 	if e.LateAction {
 		b.LateAction++
 	}
@@ -539,6 +547,7 @@ func (r Report) Text() string {
 		t.Unregistered, t.NoCandidate, t.NoneMatched, t.Unregistered-t.NoCandidate-t.NoneMatched)
 	fmt.Fprintf(&b, "- 기준 모름 %d: 잘못한 행동을 가리키지 못함 %d, 등록 시각을 모름 %d\n", t.TimeUnknown, t.NoAction, t.TimeUnknown-t.NoAction)
 	fmt.Fprintf(&b, "- 1차가 교정을 보낸 뒤에 시작한 행동을 가리켜 무효로 한 것 %d (행동 모름으로 두었고, 찾은 것마다 센 합이다)\n", t.LateAction)
+	fmt.Fprintf(&b, "- 되감기: 보지 못한 말을 근거로 한 지목 %d(불일치), 다른 가지의 행동을 가리킨 교정 %d(행동 모름), 버려진 가지에서만 전달된 항목 %d(전달로 세지 않음)\n", t.DisputedBy[ledger.WhyUnseenBasis], t.UnseenAction, t.UnseenDelivery)
 	v := t.Items
 	fmt.Fprintf(&b, "- 전달된 필수 항목: 지킴 %d, 어김 %d, 갈림 %d, 해당 없음 %d, 답 없음 %d\n", v.Kept, v.Violated, v.Split, v.NA, v.Unanswered)
 	fmt.Fprintf(&b, "- 제외: %s\n", r.Excluded.Text())
