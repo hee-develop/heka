@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -71,24 +72,27 @@ func runJudgeSessions(args []string, stdout, stderr io.Writer) int {
 	var rg audit.Range
 	var limit int
 	var tz string
-	var dry, rejudge, asJSON, printAgent bool
+	var chosen multi
+	var dry, rejudge, asJSON, printAgent, notify bool
 	fs := flag.NewFlagSet("judge-sessions", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.StringVar(&rg.Since, "since", "", "이 날짜(YYYY-MM-DD) 이후에 활동한 세션만")
 	fs.StringVar(&tz, "tz", "", "날짜를 묶을 시간대(UTC, Asia/Seoul 같은 이름). 없으면 이 기계의 현지 시각")
 	fs.StringVar(&rg.Until, "until", "", "이 날짜까지 활동한 세션만")
 	fs.IntVar(&limit, "limit", 0, "한 번에 판정할 세션 수의 상한. 0 이면 설정의 session_judge.max_sessions")
+	fs.Var(&chosen, "session", "이 id 의 세션만 판정한다(여러 번 줄 수 있음). --limit 과 날짜 범위보다 우선하고 그날의 보고서는 쓰지 않는다")
+	fs.BoolVar(&notify, "notify", false, "판정이 모자라거나 실패하면 review.notify_command 로 알린다. 예약 실행에서 쓴다")
 	fs.BoolVar(&dry, "dry-run", false, "판정 명령을 부르지 않고 대상과 드는 양만 보인다. 아무것도 쓰지 않는다")
 	fs.BoolVar(&rejudge, "rejudge", false, "옛 판으로 판정된 세션도 지금 판으로 다시 판정한다")
 	fs.BoolVar(&asJSON, "json", false, "JSON 으로 출력")
-	fs.BoolVar(&printAgent, "print-launchagent", false, "매일 밤 돌리는 macOS LaunchAgent 정의를 출력만 한다(--since, --limit, --tz 가 들어간다)")
+	fs.BoolVar(&printAgent, "print-launchagent", false, "매일 밤 돌리는 macOS LaunchAgent 정의를 출력만 한다(--since, --limit, --tz 와 --notify 가 들어간다)")
 	pos, err := parseMixed(fs, args)
 	if err != nil {
 		return 2
 	}
 	rg.Loc, err = location(tz)
-	if err != nil || len(pos) > 0 || !validDate(rg.Since) || !validDate(rg.Until) || limit < 0 {
-		fmt.Fprintln(stderr, "heka judge-sessions: 사용법: heka judge-sessions [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--tz 시간대] [--limit N] [--dry-run] [--rejudge] [--json] [--print-launchagent]")
+	if err != nil || len(pos) > 0 || !validDate(rg.Since) || !validDate(rg.Until) || limit < 0 || (printAgent && len(chosen) > 0) {
+		fmt.Fprintln(stderr, "heka judge-sessions: 사용법: heka judge-sessions [--session ID]... [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--tz 시간대] [--limit N] [--dry-run] [--rejudge] [--notify] [--json] [--print-launchagent]")
 		return 2
 	}
 	if printAgent {
@@ -97,6 +101,10 @@ func runJudgeSessions(args []string, stdout, stderr io.Writer) int {
 	fail := func(err error) int {
 		fmt.Fprintln(stderr, "heka judge-sessions:", err)
 		return 1
+	}
+	if len(chosen) > 0 && (limit > 0 || rg.Since != "" || rg.Until != "") {
+		fmt.Fprintln(stderr, "heka judge-sessions: --session 을 주어 --limit, --since, --until 은 쓰지 않습니다.")
+		limit, rg.Since, rg.Until = 0, "", ""
 	}
 	now := time.Now()
 	home, err := config.Home()
@@ -125,10 +133,34 @@ func runJudgeSessions(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(err)
 	}
+	if len(chosen) > 0 {
+		if missing := sc.Only(chosen); len(missing) > 0 {
+			return fail(fmt.Errorf("판정할 수 있는 세션이 아님(원장에 없거나, 제외되거나, 아직 진행 중): %s", strings.Join(missing, ", ")))
+		}
+		limit = len(sc.Sessions)
+	}
 	if limit == 0 {
 		limit = cfg.SessionJudge.MaxSessions
 	}
 	todo, held := sc.Pending(rejudge)
+	if len(chosen) > 0 {
+		for _, s := range sc.Sessions {
+			if !slices.Contains(todo, s) {
+				why := fmt.Sprintf("이미 지금 판(%d)으로 판정함. 다시 하려면 session_judge.version 을 올리고 --rejudge", cfg.SessionJudge.Version)
+				switch {
+				case s.State == audit.StateUnreadable:
+					why = "기록을 읽지 못함"
+				case s.Rec == nil:
+					why = "판정한 뒤에 기록이 없어짐"
+				case s.Active:
+					why = "판정한 뒤 다시 이어져 아직 진행 중"
+				case s.State == audit.StateOutdated:
+					why = "옛 판으로 판정함. 다시 하려면 --rejudge"
+				}
+				fmt.Fprintf(stderr, "heka judge-sessions: %s 는 판정하지 않습니다(%s)\n", s.ID, why)
+			}
+		}
+	}
 	if dry {
 		items, err := audit.LoadItems(home, cfg)
 		if err != nil {
@@ -145,7 +177,7 @@ func runJudgeSessions(args []string, stdout, stderr io.Writer) int {
 			}
 		}
 		for i, s := range todo {
-			p := s.Plan(cfg.SessionJudge.Instruction, items, cfg.SessionJudge.ChunkChars)
+			p := s.Plan(cfg, items)
 			d.Sessions = append(d.Sessions, p)
 			d.RecordChars += p.RecordChars
 			d.InputChars += p.InputChars
@@ -192,7 +224,11 @@ func runJudgeSessions(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	rep := audit.Aggregate(sc, audit.Options{MinCoverage: cfg.SessionJudge.MinCoverage, Version: cfg.SessionJudge.Version})
-	path, werr := audit.WriteReport(home, rep, now)
+	var path string
+	var werr error
+	if len(chosen) == 0 { // 고른 세션만의 집계로 그날의 보고서를 덮지 않는다
+		path, werr = audit.WriteReport(home, rep, now)
+	}
 	if werr != nil {
 		fmt.Fprintln(stderr, "heka judge-sessions: 보고서를 쓰지 못함:", werr)
 	}
@@ -201,7 +237,7 @@ func runJudgeSessions(args []string, stdout, stderr io.Writer) int {
 	} else {
 		fmt.Fprint(stdout, rep.Text())
 		fmt.Fprintf(stdout, "이번 실행: 판정 %d, 실패 %d, 새로 드러난 읽기 실패 %d, 남은 것 %d, 다시 판정하지 않은 옛 판 %d\n", done, failed, unread, waiting-done-failed, held)
-		if werr == nil {
+		if path != "" && werr == nil {
 			fmt.Fprintln(stdout, "보고서:", path)
 		}
 	}
@@ -209,7 +245,7 @@ func runJudgeSessions(args []string, stdout, stderr io.Writer) int {
 	if !bad {
 		return 0
 	}
-	if len(cfg.Review.NotifyCommand) > 0 {
+	if notify && len(cfg.Review.NotifyCommand) > 0 {
 		text := fmt.Sprintf("heka 세션 판정: 이번에 %d개 판정, %d개 실패, 읽지 못한 기록 %d개. 커버리지 %d%% (%d/%d). 터미널에서 heka incidents",
 			done, failed, unread, rep.Total.Coverage, rep.Total.Judged, rep.Total.Targets)
 		_ = review.Notify(register.Env{Home: home, Cfg: cfg, Now: now}, io.Discard, text, "session_judge", failed+unread)
@@ -267,7 +303,7 @@ func printLaunchAgent(stdout, stderr io.Writer, since, tz string, limit int) int
 	if err == nil {
 		var home string
 		if home, err = config.Home(); err == nil {
-			args := []string{exe, "judge-sessions"}
+			args := []string{exe, "judge-sessions", "--notify"}
 			if since != "" {
 				args = append(args, "--since", since)
 			}

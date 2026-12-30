@@ -321,6 +321,18 @@ func TestStopLogModeAndConditions(t *testing.T) {
 	}
 }
 
+// 범위가 맞아도 when.repo 가 다른 저장소면 턴 종료에서 검사하지 않는다.
+func TestStopRepoCondition(t *testing.T) {
+	e := newEnv(t)
+	e.onlyItems(map[string]string{
+		"st-here":  "text: 이 저장소 규칙.\nwhen: {repo: 'sample-*'}\ncheck: {target: last_message, not_pattern: 'x', mode: block}",
+		"st-there": "text: 다른 저장소 규칙.\nwhen: {repo: 'other-*'}\ncheck: {target: last_message, not_pattern: 'x', mode: block}",
+	}, "")
+	if r := e.wantBlock("rp", "x"); !strings.Contains(r, "이 저장소 규칙") || strings.Contains(r, "다른 저장소 규칙") {
+		t.Errorf("저장소 조건: %q", r)
+	}
+}
+
 // 본체 세션의 턴 종료에는 에이전트 종류가 비어 온다. when.agent: main 인 항목은 본체에서만 검사한다.
 func TestStopMainAgentCondition(t *testing.T) {
 	e := newEnv(t)

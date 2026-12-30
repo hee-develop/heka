@@ -437,7 +437,7 @@ func TestJudgeSessionsCoverageWarning(t *testing.T) {
 	for i := 1; i <= 3; i++ {
 		h.simple("s"+itoa(i), "2026-12-0"+itoa(i))
 	}
-	code, out, _ := runCmd("judge-sessions", "--limit", "1")
+	code, out, _ := runCmd("judge-sessions", "--limit", "1", "--notify")
 	if code == 0 || !strings.HasPrefix(out, "> 경고: 커버리지가 낮습니다: 대상 3개 가운데 1개만") {
 		t.Errorf("%d %q", code, out)
 	}

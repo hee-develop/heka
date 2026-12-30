@@ -626,10 +626,27 @@ func ScopeSet(cfg *config.Config, scopes []string) map[string]bool {
 	return set
 }
 
+func inScope(scopes map[string]bool, r *index.Record) bool {
+	return slices.ContainsFunc(r.Scope, func(sc string) bool { return scopes[sc] })
+}
+
+// repoOK 는 항목의 when.repo 가 이 저장소에 맞는가. 조건이 있는데 저장소를 모르면 맞지 않는다.
+func repoOK(r *index.Record, repo string) bool { return globOK(r.When["repo"], repo) }
+
+func globOK(vs []string, val string) bool {
+	return len(vs) == 0 || val != "" && slices.ContainsFunc(vs, func(v string) bool { ok, _ := path.Match(v, val); return ok })
+}
+
+// Applies 는 항목이 이 작업 위치의 이 에이전트에 걸리는가다. 범위, 저장소, 에이전트만 보고 순간·동작·경로와 자격은 보지 않는다.
+// 끝난 세션을 판정할 때 훅과 같은 규칙으로 가리려고 쓴다.
+func Applies(cfg *config.Config, r *index.Record, m Moment) bool {
+	return inScope(ScopeSet(cfg, m.Scopes), r) && repoOK(r, m.Repo) && agentOK(r, m.Agent)
+}
+
 // Qualify 는 범위와 자격을 본다. 통과하면 stage 가 빈 값이고, must 는 필수로 다룰지다.
 // 조회도 같은 규칙을 쓴다.
 func Qualify(scopes map[string]bool, r *index.Record, today string) (stage, reason string, must bool) {
-	if !slices.ContainsFunc(r.Scope, func(sc string) bool { return scopes[sc] }) {
+	if !inScope(scopes, r) {
 		return "범위", "항목의 범위 " + strings.Join(r.Scope, ", ") + " 가 순간의 범위에 없음", false
 	}
 	must = r.Must
@@ -686,15 +703,11 @@ func (s *sel) matchWhen(r *index.Record, orEmpty bool, kinds ...string) string {
 	if !momentOK(r, orEmpty, kinds...) {
 		return "when.moment 에 " + strings.Join(kinds, "|") + " 가 없음"
 	}
-	for _, k := range []string{"repo", "path"} {
-		vs := r.When[k]
-		if len(vs) == 0 {
-			continue
-		}
-		val := map[string]string{"repo": s.m.Repo, "path": s.m.Path}[k]
-		if val == "" || !slices.ContainsFunc(vs, func(v string) bool { ok, _ := path.Match(v, val); return ok }) {
-			return "when." + k + " 조건이 맞지 않음"
-		}
+	if !repoOK(r, s.m.Repo) {
+		return "when.repo 조건이 맞지 않음"
+	}
+	if !globOK(r.When["path"], s.m.Path) {
+		return "when.path 조건이 맞지 않음"
 	}
 	if !agentOK(r, s.m.Agent) {
 		return "when.agent 조건이 맞지 않음"

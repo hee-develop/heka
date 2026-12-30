@@ -75,6 +75,7 @@ type EvidenceEvent struct {
 	FirstItem   string   `json:"first_item"`
 	Real        *bool    `json:"real,omitempty"`
 	SecondItem  string   `json:"second_item"`
+	SecondLater string   `json:"second_later_item,omitempty"` // 2차가 고른, 그 행동 뒤에 등록된 항목
 	Reason      string   `json:"reason"`
 	Also        []string `json:"also,omitempty"` // 같은 행동과 항목이라 이 사건에 합친 다른 답의 설명
 }
@@ -170,7 +171,7 @@ func (j *Judge) judge(ctx context.Context, s *Session, sj *ledger.SessionJudge, 
 	done := map[firstEvent]bool{}
 	answers := map[string][]string{} // 필수 항목 → 조각마다의 답
 	for n, ch := range chunks {
-		in, list := s.firstInput(c.Instruction, j.items, chunks, n, c.ChunkChars)
+		in, list := s.firstInput(j.cfg, j.items, chunks, n, c.ChunkChars)
 		out, why, err := j.ask(ctx, sj, in)
 		if err != nil {
 			return why, err
@@ -261,6 +262,10 @@ func merge(events []EvidenceEvent, e EvidenceEvent) []EvidenceEvent {
 		e, o = o, e
 	}
 	o.AlsoViolation = both
+	o.Unfit = max(o.Unfit, e.Unfit)
+	if o.FirstVoid == "" {
+		o.FirstVoid = e.FirstVoid
+	}
 	o.Also = append(append(o.Also, e.Description), e.Also...)
 	events[i] = o
 	return events
@@ -274,20 +279,38 @@ func (j *Judge) confirm(ctx context.Context, s *Session, sj *ledger.SessionJudge
 	if act >= 0 {
 		when, action = entries[act], &entries[act]
 	}
-	cwd := when.Cwd
-	if cwd == "" {
-		cwd = s.Rec.Cwd
-	}
+	cwd := s.cwd(when)
 	// 범위는 그때 훅이 썼을 것과 같아야 한다. 좁으면 있는 항목을 못 찾아 "미등록"이 된다.
 	res, err := lookup.Find(j.ix, j.cfg, lookup.Query{Text: fe.Description, Scopes: claudecode.Scopes(j.cfg, cwd),
 		Limit: c.Candidates, Budget: math.MaxInt32, Today: when.Time.Local().Format(time.DateOnly)})
 	if err != nil {
 		return "search", err
 	}
-	var cands []*item.Item
+	// 그때 없던 항목은 막을 수 없었다. 나중 항목이 더 꼭 맞아도 그때 있던 항목을 밀어내지 않게 따로 묻는다.
+	registeredLater := func(id string) bool {
+		if _, ok := lastBefore(s.delivered[id], when.Began); ok {
+			return false
+		}
+		yes, known := j.reg.before(id, when.Began)
+		return known && !yes
+	}
+	// 훅이 그 행동 전에 넣은 항목은 넣었다는 사실이 걸린다는 증거다. 어긴 폴더가 조건 밖이어도 뺄 수 없다.
+	fits := func(it *item.Item) bool {
+		return hooked(s.delivered[it.ID], when.Began) || applies(j.cfg, it, cwd)
+	}
+	var then, later, unfit []*item.Item
 	add := func(id string) {
-		if it := j.items[id]; it != nil && !slices.Contains(cands, it) {
-			cands = append(cands, it)
+		it := j.items[id]
+		if it == nil || slices.Contains(then, it) || slices.Contains(later, it) || slices.Contains(unfit, it) {
+			return
+		}
+		switch {
+		case !fits(it):
+			unfit = append(unfit, it)
+		case registeredLater(id):
+			later = append(later, it)
+		default:
+			then = append(then, it)
 		}
 	}
 	for _, h := range res.Items {
@@ -296,8 +319,10 @@ func (j *Judge) confirm(ctx context.Context, s *Session, sj *ledger.SessionJudge
 	for id := range s.delivered { // 검색이 놓쳤어도 이 세션이 받은 항목은 모두 후보다. 1차가 고른 항목도 여기 든다
 		add(id)
 	}
-	slices.SortFunc(cands, func(a, b *item.Item) int { return strings.Compare(a.ID, b.ID) })
-	out, why, err := j.ask(ctx, sj, confirmInput(c.ConfirmInstruction, entries, at, act, fe, cands))
+	for _, l := range [][]*item.Item{then, later} {
+		slices.SortFunc(l, func(a, b *item.Item) int { return strings.Compare(a.ID, b.ID) })
+	}
+	out, why, err := j.ask(ctx, sj, confirmInput(c.ConfirmInstruction, entries, at, act, fe, then, later))
 	if err != nil {
 		return why, err
 	}
@@ -305,10 +330,27 @@ func (j *Judge) confirm(ctx context.Context, s *Session, sj *ledger.SessionJudge
 	if err != nil {
 		return "answer", err
 	}
-	e.Real, e.SecondItem, e.Reason = a.Real, a.Item, a.Reason
-	offered := a.Item == "" || slices.ContainsFunc(cands, func(it *item.Item) bool { return it.ID == a.Item })
-	// 1차는 전달된 항목만 보았다. 그래서 1차가 "없음"이라 하고 2차가 1차에 없던 항목을 고른 것은 갈린 것이 아니다.
-	agree := a.Item == fe.Item || (fe.Item == "" && !saw[a.Item])
+	e.Real, e.SecondItem, e.SecondLater, e.Reason = a.Real, a.Item, a.Later, a.Reason
+	e.Unfit = len(unfit)
+	// 그 행동을 막을 수 없었던 항목을 고른 1차의 선택은 무효다. 갈린 것으로 치지 않고 2차의 답을 그대로 쓴다.
+	if it := j.items[fe.Item]; it != nil && registeredLater(fe.Item) {
+		e.FirstVoid = ledger.VoidRegisteredLater
+	} else if it != nil && !fits(it) {
+		e.FirstVoid = ledger.VoidNotApplicable
+	}
+	in := func(l []*item.Item, id string) bool {
+		return slices.ContainsFunc(l, func(it *item.Item) bool { return it.ID == id })
+	}
+	offered := a.Item == "" || in(then, a.Item) || in(later, a.Item)
+	void := e.FirstVoid != ""
+	pick, agree := a.Item, void || fe.Item == ""
+	switch {
+	case in(then, a.Item):
+		// 1차는 전달된 항목만 보았다. 그래서 1차가 "없음"이라 하고 2차가 1차에 없던 항목을 고른 것은 갈린 것이 아니다.
+		agree = void || a.Item == fe.Item || (fe.Item == "" && !saw[a.Item])
+	case a.Item == "" && in(later, a.Later):
+		pick = a.Later // 그때 있던 것은 없다고 했다. 1차도 그렇게 보았으면 어느 쪽이든 미등록이다
+	}
 	if !*a.Real || !offered || !agree {
 		e.Bucket = ledger.BucketDisputed
 		if *a.Real && offered && fe.Item == "" {
@@ -316,8 +358,9 @@ func (j *Judge) confirm(ctx context.Context, s *Session, sj *ledger.SessionJudge
 		}
 		return "", nil
 	}
-	e.Item = a.Item
-	e.Bucket, e.Why, e.ItemChanged = classify(j.items[a.Item], action, len(cands), s.delivered, j.reg)
+	e.Item = pick
+	e.Bucket, e.Why, e.ItemChanged = classify(j.items[pick], action, len(then)+len(later), s.delivered, j.reg)
+	e.LookupOnly = e.Bucket == ledger.BucketDelivered && !hooked(s.delivered[pick], action.Began)
 	return "", nil
 }
 
