@@ -214,6 +214,17 @@ heka incidents [--by day|week] [--split YYYY-MM-DD] [--since YYYY-MM-DD] [--unti
 3. `heka judge-sessions --since <날짜> --limit 3` 이나 `--session <id>` 로 조금만 돌려 보고, `$HEKA_HOME/audits/evidence/` 의 근거와 갈래가 맞는지 확인합니다. `heka why --last 50` 으로 판정 명령이 훅의 줄을 남기지 않았는지도 봅니다(남았다면 `(그림자)` 여야 합니다).
 4. 매일 밤 돌리려면 `--print-launchagent` 가 출력한 정의를 `~/Library/LaunchAgents/heka.judge-sessions.plist` 로 저장해 직접 등록합니다. heka 는 등록하지 않습니다. 정의에는 `--notify` 가 들어 있습니다. launchd 의 `PATH` 는 짧으므로 판정 명령은 절대 경로로 적습니다.
 
+특정 모델에만 거는 규칙인데 문구로는 그것이 갈리지 않아 다른 모델의 행동까지 위반으로 세어지면, `session_judge` 아래에 그 항목을 셀 본체 모델을 적습니다.
+
+```yaml
+session_judge:
+  model_scope:
+    - item: some-rule-id
+      models: ["claude-fable-*"]   # 하나라도 맞는 모델의 행동에만 이 항목을 셉니다
+```
+
+맞지 않는 모델의 것은 다른 수에서 빼고 "적용 대상이 아닌 모델"이라는 줄에 수와 항목 id 를 보입니다. 측정에만 적용되고 훅의 주입과 검사는 바꾸지 않습니다. 집계할 때 가리므로 `version` 을 올리거나 다시 판정할 필요 없이 `heka incidents` 를 다시 부르면 지난 판정에도 적용됩니다. 모델을 알 수 없는 것은 빼지 않고 경고합니다.
+
 원장에는 인용이 들어가지 않습니다. 근거(인용과 설명)는 `audits/evidence/` 에, 숫자만 든 보고서는 `audits/YYYY-MM-DD.md` 에 있습니다. 데이터 폴더를 git 으로 백업한다면 `index/` 와 `sessions/` 는 `.gitignore` 에 넣고, `audits/evidence/` 를 넣을지 정하세요. 판정의 잠금 파일은 `index/` 에 있습니다. 전에 만들어진 `audits/.judge.lock` 은 지워도 됩니다.
 
 대상이 있는데 판정한 것이 없거나 커버리지가 `min_coverage` 보다 낮거나, 실패한 세션이 있거나, 기록을 읽지 못한 세션이 새로 드러나면 `judge-sessions` 는 종료 코드 1 로 끝나고, `--notify` 를 주었고 `review.notify_command` 가 있으면 알립니다. 손으로 돌릴 때는 경고만 보입니다. `--session` 은 상한과 날짜 범위보다 우선하고 그날의 보고서를 쓰지 않습니다. 실패한 세션은 다음 실행에서 다시 합니다. 읽지 못한 세션은 커버리지의 분모에 남습니다. 기록을 저장하지 않는 비대화형 실행은 Claude Code 의 `history.jsonl` 에 그 세션이 없는 것으로 가려 "자동 실행"으로 빼고 셉니다. 가릴 수 없으면 읽기 실패로 둡니다. 다른 판정이 돌고 있으면 "이미 실행 중"이라고 알리고 종료 코드 1 로 끝납니다. 지시문이나 모델을 바꿀 때는 `version` 을 올리고 `--rejudge` 로 다시 판정합니다. 판이 같으면 `--rejudge` 를 줘도 다시 판정하지 않습니다.

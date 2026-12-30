@@ -86,10 +86,10 @@ func models(entries []claudecode.Entry, from int) string {
 	return strings.Join(names, ", ")
 }
 
-// modelOf 는 잘못한 행동을 쓴 모델이다. 행동을 모르면 사건이 드러날 때까지 모델이 하나뿐일 때만 안다.
+// modelOf 는 잘못한 행동을 쓴 모델이다. 행동을 모르면 사건이 드러날 때까지 모델이 하나뿐일 때만 안다. 모르면 빈 값이다.
 func modelOf(entries []claudecode.Entry, at, act int) string {
 	if act >= 0 {
-		return models(entries[act:act+1], act)
+		return entries[act].Model
 	}
 	name := ""
 	for _, e := range entries[:at+1] {
@@ -97,12 +97,9 @@ func modelOf(entries []claudecode.Entry, at, act int) string {
 			continue
 		}
 		if e.Model == "" || (name != "" && e.Model != name) {
-			return "모름"
+			return ""
 		}
 		name = e.Model
-	}
-	if name == "" {
-		return "모름"
 	}
 	return name
 }

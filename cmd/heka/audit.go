@@ -48,6 +48,14 @@ func auditSetup(rg audit.Range, now time.Time) (string, *config.Config, []ledger
 	return home, cfg, rows, audit.Scan(home, cfg, rows, rg, now), nil
 }
 
+// aggregate 는 설정의 기준으로 집계한다.
+func aggregate(home string, cfg *config.Config, sc audit.Scanned, o audit.Options) audit.Report {
+	c := cfg.SessionJudge
+	o.MinCoverage, o.Version, o.Scope = c.MinCoverage, c.Version, c.ModelScope
+	o.NoSuchItems, _ = audit.MissingScopeItems(home, cfg) // 항목을 읽지 못해도 집계는 할 수 있다
+	return audit.Aggregate(sc, o)
+}
+
 // dryRun 은 `heka judge-sessions --dry-run --json` 의 결과다.
 type dryRun struct {
 	Zone        string         `json:"zone"`
@@ -225,7 +233,7 @@ func runJudgeSessions(args []string, stdout, stderr io.Writer) int {
 			done++
 		}
 	}
-	rep := audit.Aggregate(sc, audit.Options{MinCoverage: cfg.SessionJudge.MinCoverage, Version: cfg.SessionJudge.Version})
+	rep := aggregate(home, cfg, sc, audit.Options{})
 	var path string
 	var werr error
 	if len(chosen) == 0 { // 고른 세션만의 집계로 그날의 보고서를 덮지 않는다
@@ -284,7 +292,7 @@ func runIncidents(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "heka incidents:", err)
 		return 1
 	}
-	rep := audit.Aggregate(sc, audit.Options{By: by, Split: split, MinCoverage: cfg.SessionJudge.MinCoverage, Version: cfg.SessionJudge.Version})
+	rep := aggregate(home, cfg, sc, audit.Options{By: by, Split: split})
 	if asJSON {
 		_ = printJSON(stdout, rep)
 	} else {

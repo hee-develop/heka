@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"path"
 	"strings"
 	"time"
 
@@ -19,10 +20,37 @@ type SessionJudge struct {
 	ChunkChars         int           `yaml:"chunk_chars"`  // 한 번에 넘길 세션 기록의 글자 수. 넘으면 나눠 묻는다
 	Candidates         int           `yaml:"candidates"`   // 2차 후보로 잡을 낱말 점수 상위 항목의 수. 주제어가 맞은 항목과 전달된 항목은 이 수와 따로 든다
 	MinCoverage        int           `yaml:"min_coverage"` // 커버리지(%)가 이보다 낮으면 경고한다
+	ModelScope         []ModelScope  `yaml:"model_scope"`  // 어떤 항목은 정해 둔 본체 모델의 행동에만 센다. 집계(heka incidents)에만 쓰인다
 	Instruction        string        `yaml:"instruction"`
 	ConfirmInstruction string        `yaml:"confirm_instruction"`
 
 	err error
+}
+
+// ModelScope 는 항목 하나를 셀 본체 모델이다. Models 는 모델 이름의 글롭이고 하나라도 맞으면 센다.
+type ModelScope struct {
+	Item   string   `yaml:"item" json:"item"`
+	Models []string `yaml:"models" json:"models"`
+}
+
+// checkModelScope 는 잘못 적은 것을 찾는다. 놔두면 조용히 다르게 센 숫자가 나온다.
+func checkModelScope(list []ModelScope) error {
+	seen := map[string]bool{}
+	for _, x := range list {
+		if strings.TrimSpace(x.Item) == "" || len(x.Models) == 0 {
+			return fmt.Errorf("session_judge.model_scope 에는 item 과 models 가 모두 있어야 함")
+		}
+		if seen[x.Item] {
+			return fmt.Errorf("session_judge.model_scope 에 %s 가 두 번 있음", x.Item)
+		}
+		seen[x.Item] = true
+		for _, g := range x.Models {
+			if _, err := path.Match(g, ""); err != nil || strings.TrimSpace(g) == "" {
+				return fmt.Errorf("session_judge.model_scope 의 %s 에 잘못된 models 가 있음: %q", x.Item, g)
+			}
+		}
+	}
+	return nil
 }
 
 // Err 는 이 구역의 값이 잘못됐으면 그 까닭이다. 훅도 같은 설정을 읽으므로 설정 읽기는 실패시키지 않고,
@@ -91,6 +119,9 @@ const DefaultSessionJudgeConfirmInstruction = `너는 AI 코딩 에이전트의 
 func (s *SessionJudge) fill() {
 	if s.err == nil && (s.Timeout < 0 || s.Version < 0 || s.Settle < 0 || s.MaxSessions < 0 || s.ChunkChars < 0 || s.Candidates < 0 || s.MinCoverage < 0 || s.MinCoverage > 100) {
 		s.err = fmt.Errorf("session_judge 의 timeout, version, settle, max_sessions, chunk_chars, candidates 는 0 이상, min_coverage 는 0 부터 100 까지여야 함")
+	}
+	if s.err == nil {
+		s.err = checkModelScope(s.ModelScope)
 	}
 	def := func(p *int, v int) {
 		if *p == 0 {
