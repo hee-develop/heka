@@ -6,21 +6,20 @@ import (
 	"github.com/hee-develop/heka/internal/claudecode"
 )
 
-// rewind 는 대화를 앞선 자리로 되감은 곳이다. at 은 되감은 뒤의 첫 토막, after 는 그 에이전트가 본 마지막 앞 토막(없으면 -1)이다.
+// rewind 는 대화를 앞선 자리로 되감거나 버린 가지로 돌아온 곳이다. at 은 그 뒤의 첫 토막, after 는 그 에이전트가 본 마지막 앞 토막(없으면 -1)이다.
 type rewind struct {
 	at, after int
-	unseen    string // 버려져서 보지 못한 토막들
+	unseen    string // 앞에 적혀 있지만 보지 못한 토막들
 }
 
 // rewinds 는 기록에서 되감은 곳을 앞에서부터 모은다. 보지 못한 토막이 없으면 되감은 것으로 치지 않는다.
 func rewinds(rec *claudecode.Record) []rewind {
 	var out []rewind
-	seen := map[int]bool{0: true}
-	for i, e := range rec.Entries {
-		if seen[e.Branch] {
+	for i := 1; i < len(rec.Entries); i++ {
+		e := rec.Entries[i]
+		if e.Branch == rec.Entries[i-1].Branch {
 			continue
 		}
-		seen[e.Branch] = true
 		if u := unseen(rec, i); u != "" {
 			after := i - 1
 			for after >= 0 && !rec.Shares(rec.Entries[after], e) {
@@ -71,7 +70,7 @@ func marks(rec *claudecode.Record) map[int]string {
 // known 은 토막 e 의 에이전트가 볼 수 있던 전달만 남긴다. 버려진 가지에서만 전달된 것은 뺀다.
 func (s *Session) known(id string, e claudecode.Entry) (out []delivery) {
 	for _, d := range s.delivered[id] {
-		if s.Rec.SharesTime(d.at, e) {
+		if s.Rec.SharesHook(d.event, d.at, e) {
 			out = append(out, d)
 		}
 	}

@@ -203,6 +203,16 @@ func (s *Session) firstInput(cfg *config.Config, items map[string]*item.Item, re
 	return b.String(), list
 }
 
+// loose 는 곁들이는 답의 글이다. 꼴이 달라도 판정을 실패시키지 않고 빈 글로 읽는다.
+type loose string
+
+func (l *loose) UnmarshalJSON(b []byte) error {
+	var s string
+	_ = json.Unmarshal(b, &s)
+	*l = loose(s)
+	return nil
+}
+
 // firstEvent 와 firstItem 은 1차 답의 한 건이다.
 type firstEvent struct {
 	Kind        string `json:"kind"`
@@ -211,7 +221,7 @@ type firstEvent struct {
 	Quote       string `json:"quote"`
 	Description string `json:"description"`
 	Item        string `json:"item"`
-	Basis       string `json:"basis"` // 위반이 어긴 사용자의 말의 자리. 항목을 어긴 것이면 빈 글이다
+	Basis       loose  `json:"basis"` // 위반이 어긴 사용자의 말의 자리. 항목을 어긴 것이면 빈 글이다
 }
 
 type firstItem struct {
@@ -306,7 +316,7 @@ func (s *Session) confirmInput(cfg *config.Config, reg registry, at, act int, ev
 			b.WriteString("되감기: 잘못한 행동을 한 에이전트는 토막(" + u + ")을 보지 못했다\n")
 		}
 	}
-	basis := place(ev.Basis, entries)
+	basis := place(string(ev.Basis), entries)
 	if basis >= 0 {
 		ev.Description += "\n근거가 된 말: " + ref(basis)
 	}

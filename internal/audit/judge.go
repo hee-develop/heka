@@ -238,22 +238,16 @@ func (j *Judge) judge(ctx context.Context, s *Session, sj *ledger.SessionJudge, 
 				wrong = fe.Ref // 위반은 드러난 자리가 곧 잘못한 행동이다
 			}
 			act := place(wrong, entries)
-			basis := -1 // 어겼다는 사용자의 말의 자리
-			switch {
-			case act < 0 || entries[act].Kind == claudecode.EntryUser:
-			case fe.Kind == ledger.KindUserCorrection && act > at && !s.Rec.Shares(entries[at], entries[act]):
-				basis = at // 버려진 가지의 말이 그 뒤의 행동을 고칠 수는 없다. 교정이 아니라 근거로 적은 것이다
-			case fe.Kind == ledger.KindRuleViolation && fe.Item == "":
-				if basis = place(fe.Basis, entries); basis >= 0 && entries[basis].Kind != claudecode.EntryUser {
-					basis = -1
-				}
-			}
-			if basis >= 0 && (basis > act || !s.Rec.Shares(entries[basis], entries[act])) {
-				// 에이전트가 보지 못한 말을 어겼다는 지목이다. 인정하지 않고 다시 묻지도 않는다.
+			basis, hidden := s.basis(fe, at, act)
+			if hidden {
+				// 에이전트가 보지 못한 가지의 말을 어겼다는 지목이다. 인정하지 않고 다시 묻지도 않는다.
 				e.UUID, e.Action, e.TS = entries[at].UUID, entries[act].UUID, formatTS(entries[act].Time)
 				e.Bucket, e.Why = ledger.BucketDisputed, ledger.WhyUnseenBasis
 				ev.Events = append(ev.Events, e)
 				continue
+			}
+			if fe.Basis = ""; basis >= 0 {
+				fe.Basis = loose(ref(basis))
 			}
 			if act > at || (act >= 0 && entries[act].Kind == claudecode.EntryUser) {
 				act = -1 // 드러난 뒤의 것이나 사용자의 말은 잘못한 행동일 수 없다
@@ -277,6 +271,37 @@ func (j *Judge) judge(ctx context.Context, s *Session, sj *ledger.SessionJudge, 
 	}
 	sj.Items = settle(answers, ev.Events)
 	return "", nil
+}
+
+// basis 는 위반이 어긴 사용자의 말의 자리다. 에이전트가 행동 전에 본 말일 때만 돌려주고, 아니면 -1 이다.
+// 1차가 적은 자리 하나가 틀렸다고 사건을 버리지 않는다. 다른 가지의 말이면 같은 글을 본 자리로 바꾼다.
+// hidden 은 다른 가지의 말이고 같은 글도 본 적이 없으며 어긴 항목도 없어, 지목을 받아들일 근거가 없는 것이다.
+func (s *Session) basis(fe firstEvent, at, act int) (i int, hidden bool) {
+	entries := s.Rec.Entries
+	if act < 0 || entries[act].Kind == claudecode.EntryUser {
+		return -1, false
+	}
+	violation := fe.Kind == ledger.KindRuleViolation
+	i = at // 다른 가지의 말을 그 뒤의 행동에 대한 교정이라고 적었으면, 교정이 아니라 근거다
+	if violation {
+		i = place(string(fe.Basis), entries)
+	} else if act < at {
+		return -1, false
+	}
+	switch {
+	case i < 0 || entries[i].Kind != claudecode.EntryUser:
+		return -1, false
+	case !s.Rec.Shares(entries[i], entries[act]):
+		for k := act - 1; k >= 0; k-- {
+			if entries[k].Kind == claudecode.EntryUser && trimmed(entries[k].Text) == trimmed(entries[i].Text) && s.Rec.Shares(entries[k], entries[act]) {
+				return k, false
+			}
+		}
+		return -1, !violation || fe.Item == ""
+	case i > act || !violation:
+		return -1, false // 행동 뒤의 말이다
+	}
+	return i, false
 }
 
 // merge 는 사건을 더한다. 잘못한 행동과 확정한 항목이 모두 같으면 같은 사건이라 하나로 합치고, 종류가 다르면 교정으로 둔다.

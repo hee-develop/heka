@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 )
@@ -48,7 +49,7 @@ func TestPairsAcrossARewindAreNotAccepted(t *testing.T) {
 	for _, c := range []struct{ name, event, item, want string }{
 		{"버려진 요청으로 살아남은 행동을 문제 삼음", based(eventJSON("rule_violation", "m8", "m8", "가하나", ""), "m3"), "", "disputed unseen_basis <nil> <nil>"},
 		{"버려진 요청을 교정으로 적음", eventJSON("user_correction", "m3", "m8", "가하나", ""), "", "disputed unseen_basis <nil> <nil>"},
-		{"행동보다 뒤의 말을 근거로 적음", based(eventJSON("rule_violation", "m4", "m4", "가하나", ""), "m5"), "", "disputed unseen_basis <nil> <nil>"},
+		{"행동보다 뒤의 말을 근거로 적음", based(eventJSON("rule_violation", "m4", "m4", "가하나", ""), "m5"), "", "unregistered none_matched <nil> <nil>"}, // 근거를 비우고 다시 묻는다
 		{"버려진 가지 안의 교정", eventJSON("user_correction", "m5", "m4", "가하나", ""), "", "unregistered none_matched <nil> <nil>"},
 		{"버려진 가지 안의 위반", based(eventJSON("rule_violation", "m4", "m4", "가하나", ""), "m3"), "", "unregistered none_matched <nil> <nil>"},
 		{"되감기 앞의 말이 근거", based(eventJSON("rule_violation", "m8", "m8", "가하나", ""), "m1"), "", "unregistered none_matched <nil> <nil>"},
@@ -94,6 +95,12 @@ func TestDeliveryInAnAbandonedBranchProvesTheItemExisted(t *testing.T) {
 	h.confirm("가하나", "old-rule")
 	runCmd("judge-sessions")
 	expect(t, "갈래", h.events()[0]["bucket"], "not_delivered")
+}
+
+// hookNote 는 훅이 넣은 글이 붙은 줄이다.
+func hookNote(uuid, ts string) string {
+	b, _ := json.Marshal(map[string]any{"type": "attachment", "uuid": uuid, "timestamp": ts, "cwd": "/nowhere", "attachment": map[string]any{"type": "hook_additional_context"}})
+	return string(b)
 }
 
 const rewindNote = "(여기서 대화를 m2 뒤로 되감았다. 아래의 에이전트는 토막(m3-m6)을 보지 못했다)\n[m7] 사용자"
@@ -159,6 +166,13 @@ func TestOtherForksAreNotRewinds(t *testing.T) {
 			strings.Replace(under(line("k", "2026-12-01T10:01:02.000Z", "user", "도구가 넣은 글"), "r2"), "{", `{"isMeta":true,`, 1),
 			under(call("a3", "2026-12-01T10:01:03.000Z", "t2"), "a2"), under(line("p", "2026-12-01T10:01:30.000Z", "assistant", text("도는 중")), "a3"),
 			under(result("r3", "2026-12-01T10:02:00.000Z", "t2"), "a3"), under(line("a9", "2026-12-01T10:03:00.000Z", "assistant", text("끝")), "r3")},
+		"끼어든 글 뒤에 사용자가 말함": {under(line("u1", "2026-12-01T10:00:00.000Z", "user", "세션이름 s1"), ""),
+			under(call("a2", "2026-12-01T10:01:00.000Z", "t1"), "u1"), under(line("p", "2026-12-01T10:01:30.000Z", "assistant", text("도는 중")), "a2"),
+			under(result("r2", "2026-12-01T10:02:00.000Z", "t1"), "a2"), under(line("u5", "2026-12-01T10:03:00.000Z", "user", "멈춰"), "r2")},
+		"부모가 null 인 안내": {under(line("u1", "2026-12-01T10:00:00.000Z", "user", "세션이름 s1"), ""), under(line("a2", "2026-12-01T10:01:00.000Z", "assistant", text("하나")), "u1"),
+			under(system("c", "2026-12-01T10:02:00.000Z", "compact_boundary"), ""), under(line("u4", "2026-12-01T10:03:00.000Z", "user", "이어서"), "c")},
+		"부모가 null 인 붙임": {under(line("u1", "2026-12-01T10:00:00.000Z", "user", "세션이름 s1"), ""), under(line("a2", "2026-12-01T10:01:00.000Z", "assistant", text("하나")), "u1"),
+			under(hookNote("h", "2026-12-01T10:02:00.000Z"), ""), under(line("u4", "2026-12-01T10:03:00.000Z", "user", "이어서"), "h")},
 		"안내와 압축": {under(line("u1", "2026-12-01T10:00:00.000Z", "user", "세션이름 s1"), ""), under(system("i", "2026-12-01T10:00:30.000Z", "informational"), "u1"), side,
 			under(line("a9", "2026-12-01T10:03:00.000Z", "assistant", text("하나")), "u1"), under(system("l", "2026-12-01T10:04:00.000Z", "local_command"), "a9"), compact,
 			under(line("u6", "2026-12-01T10:06:00.000Z", "user", "이어서"), "c"), under(line("a7", "2026-12-01T10:07:00.000Z", "assistant", text("둘")), "u6")},
@@ -194,4 +208,109 @@ func TestRewindToTheStart(t *testing.T) {
 	h.rows(hookRow("2026-12-01T10:00:00.500Z", "s1", ""))
 	runCmd("judge-sessions")
 	has(t, "1차", h.input(1), "(여기서 대화를 처음으로 되감았다. 아래의 에이전트는 토막(m1-m2)을 보지 못했다)\n[m3] 사용자")
+}
+
+// 1차가 근거의 자리를 틀리게 적었다고 사건을 버리지 않는다. 2차에는 에이전트가 본 말만 근거로 보인다.
+func TestAWrongBasisDoesNotDropTheIncident(t *testing.T) {
+	// 되감지 않은 세션에서 행동 뒤의 불평을 근거로 적었다.
+	h := correctionHome(t, "")
+	h.first("s1", answer(based(eventJSON("rule_violation", "m2", "m2", "가하나", ""), "m3")))
+	h.confirm("가하나", "")
+	runCmd("judge-sessions")
+	expect(t, "행동 뒤의 말", fmt.Sprint(h.total()["incidents"], h.total()["disputed"]), "1 0")
+	if strings.Contains(h.input(2), "근거가 된 말") {
+		t.Error("행동 뒤의 말을 근거로 보인다")
+	}
+	// 거두고 다시 보낸 같은 말은 어느 쪽을 적어도 본 말이다.
+	for _, basis := range []string{"m3", "m4"} {
+		h := newAuditHome(t, "")
+		h.session("s1", under(line("u1", "2026-12-01T10:00:00.000Z", "user", "세션이름 s1"), ""), under(line("a2", "2026-12-01T10:01:00.000Z", "assistant", text("준비")), "u1"),
+			under(line("u3", "2026-12-01T10:03:00.000Z", "user", "표로 써 줘"), "a2"), under(line("u4", "2026-12-01T10:03:10.000Z", "user", "표로 써 줘"), "a2"),
+			under(line("a5", "2026-12-01T10:04:00.000Z", "assistant", text("목록")), "u4"))
+		h.rows(hookRow("2026-12-01T10:00:00.500Z", "s1", ""))
+		h.first("s1", answer(based(eventJSON("rule_violation", "m5", "m5", "가하나", ""), basis)))
+		h.confirm("가하나", "")
+		runCmd("judge-sessions")
+		expect(t, basis, fmt.Sprint(h.total()["incidents"], h.total()["disputed"]), "1 0")
+		has(t, basis, h.input(2), "근거가 된 말: m4\n")
+	}
+	// 근거의 꼴이 달라도 판정은 실패하지 않는다.
+	for _, b := range []string{`["m1"]`, `1`, `null`, `{}`} {
+		h := correctionHome(t, "")
+		h.first("s1", answer(strings.Replace(based(eventJSON("rule_violation", "m2", "m2", "가하나", ""), "X"), `"X"`, b, 1)))
+		h.confirm("가하나", "")
+		runCmd("judge-sessions")
+		expect(t, "근거 "+b, h.total()["incidents"], "1")
+	}
+}
+
+// 훅은 시작한 때를 원장에 적고, 기록의 줄은 그 앞뒤에 적힌다. 프롬프트의 전달은 그 프롬프트의 가지, 압축의 전달은 압축한 가지의 것이다.
+func TestDeliveriesBelongToTheLineOfTheHook(t *testing.T) {
+	for at, want := range map[string]string{"10:06:59.990": "delivered", "10:07:00.040": "delivered", "10:06:00.040": "not_delivered"} {
+		h := rewound(t, "")
+		h.item("new-rule", "규칙", false)
+		h.rows(addRow("2026-11-25T00:00:00.000Z", "new-rule"), hookRow("2026-12-01T"+at+"Z", "s1", "", "new-rule"))
+		h.first("s1", answer(eventJSON("rule_violation", "m8", "m8", "가하나", "new-rule")))
+		h.confirm("가하나", "new-rule")
+		runCmd("judge-sessions")
+		expect(t, at, h.events()[0]["bucket"], want)
+	}
+	// 되감고 압축했다. 압축 뒤에 다시 넣은 글은 경계 줄보다 먼저 적혔어도 압축한 가지의 것이다. 시작할 때 넣은 글은 어느 가지에서나 본 것이다.
+	for _, ts := range []string{"2026-12-01T10:06:59.920Z", "2026-12-01T10:07:00.200Z", "2026-12-01T09:59:59.900Z", "2026-12-01T10:00:00.100Z"} {
+		h := rewound(t, "")
+		h.session("s1", under(line("u1", "2026-12-01T10:00:00.000Z", "user", "세션이름 s1"), ""), under(line("a2", "2026-12-01T10:01:00.000Z", "assistant", text("준비")), "u1"),
+			under(line("u3", "2026-12-01T10:03:00.000Z", "user", "표로 써 줘"), "a2"), under(line("a4", "2026-12-01T10:04:00.000Z", "assistant", text("목록")), "u3"),
+			strings.Replace(under(system("c", "2026-12-01T10:07:00.000Z", "compact_boundary"), ""), "{", `{"logicalParentUuid":"a2",`, 1),
+			under(line("u7", "2026-12-01T10:08:00.000Z", "user", "요약해 줘"), "c"), under(line("a8", "2026-12-01T10:09:00.000Z", "assistant", text("요약")), "u7"))
+		h.item("new-rule", "규칙", false)
+		h.rows(addRow("2026-11-25T00:00:00.000Z", "new-rule"), strings.Replace(hookRow(ts, "s1", "", "new-rule"), "UserPromptSubmit", "SessionStart", 1))
+		h.first("s1", answer(eventJSON("rule_violation", "m6", "m6", "가하나", "new-rule")))
+		h.confirm("가하나", "new-rule")
+		runCmd("judge-sessions")
+		has(t, "되감고 압축", h.input(1), "토막(m3-m4)을 보지 못했다)\n[m5]")
+		expect(t, "압축 "+ts, h.events()[0]["bucket"], "delivered")
+	}
+}
+
+// 곁의 줄은 가지를 만들지도, 전달의 자리를 옮기지도 않는다.
+func TestSideLinesDoNotHideDeliveries(t *testing.T) {
+	judged := func(act string, ts string, ls ...string) string {
+		h := newAuditHome(t, "")
+		h.session("s1", ls...)
+		h.item("the-rule", "규칙", false)
+		h.rows(addRow("2026-11-25T00:00:00.000Z", "the-rule"), hookRow("2026-12-01T10:00:00.500Z", "s1", ""), strings.Replace(hookRow(ts, "s1", "", "the-rule"), "UserPromptSubmit", "PreToolUse", 1))
+		h.first("s1", answer(eventJSON("rule_violation", act, act, "가하나", "the-rule")))
+		h.confirm("가하나", "the-rule")
+		runCmd("judge-sessions")
+		return fmt.Sprint(h.events()[0]["bucket"])
+	}
+	first := under(line("u1", "2026-12-01T10:00:00.000Z", "user", "세션이름 s1"), "")
+	// 도구가 넣은 글이 결과에 매달리고, 사용자의 말도 그 결과에 이어진다.
+	expect(t, "도구가 넣은 글", judged("m4", "2026-12-01T10:01:10.000Z", first,
+		under(line("a2", "2026-12-01T10:01:00.000Z", "assistant", use("t1", "Bash", map[string]any{})), "u1"),
+		under(line("r2", "2026-12-01T10:01:01.000Z", "user", []map[string]any{{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}}), "a2"),
+		strings.Replace(under(line("k", "2026-12-01T10:01:02.000Z", "user", "도구가 넣은 글"), "r2"), "{", `{"isMeta":true,`, 1),
+		under(line("u3", "2026-12-01T10:02:00.000Z", "user", "계속"), "r2"), under(line("a4", "2026-12-01T10:03:00.000Z", "assistant", text("함")), "u3")), "delivered")
+	// 버려진 가지의 붙임에 늦은 시각이 적혀 있다. 되감은 뒤의 호출에 붙은 전달을 버려진 가지로 끌어가면 안 된다.
+	expect(t, "붙임의 시각", judged("m5", "2026-12-01T10:05:00.500Z", first,
+		under(line("u2", "2026-12-01T10:01:00.000Z", "user", "하나"), "u1"), under(hookNote("h", "2026-12-01T10:30:00.000Z"), "u2"),
+		under(line("u3", "2026-12-01T10:04:00.000Z", "user", "둘"), "u1"), under(line("a4", "2026-12-01T10:05:00.000Z", "assistant", use("t1", "Bash", map[string]any{})), "u3"),
+		under(line("a5", "2026-12-01T10:06:00.000Z", "assistant", text("함")), "a4")), "delivered")
+}
+
+// 버린 가지로 돌아오면 돌아온 자리에서 보지 못한 토막을 다시 적는다.
+func TestReturningToTheFirstBranchIsMarked(t *testing.T) {
+	h := rewound(t, "")
+	p := h.fake + "/projects/s1.jsonl"
+	h.write(p, h.read(p)+under(line("u9", "2026-12-01T10:09:00.000Z", "user", "앞의 것으로 하자"), "a6")+"\n"+under(line("a10", "2026-12-01T10:10:00.000Z", "assistant", text("표로 갑니다")), "u9")+"\n")
+	runCmd("judge-sessions")
+	has(t, "1차", h.input(1), rewindNote, "(여기서 대화를 m6 뒤로 되감았다. 아래의 에이전트는 토막(m7-m8)을 보지 못했다)\n[m9] 사용자")
+}
+
+func (h auditHome) read(p string) string {
+	b, err := os.ReadFile(p)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return string(b)
 }
