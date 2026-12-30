@@ -212,8 +212,8 @@ for f in`, 1))
 		{"둘 다 그때는 없었다고 함", "", `{"real":true,"item":"","later_item":"later-rule"}`, "unregistered registered_later later-rule"},
 		{"나중 항목을 item 에 적음", "", `{"real":true,"item":"later-rule"}`, "unregistered registered_later later-rule"},
 		{"1차도 나중 항목을 고름", "later-rule", `{"real":true,"item":"","later_item":"later-rule"}`, "unregistered registered_later later-rule"},
-		{"2차가 1차의 항목을 인정하지 않음", "then-rule", `{"real":true,"item":"","later_item":"later-rule"}`, "disputed <nil> <nil>"},
-		{"목록에 없는 id", "", `{"real":true,"item":"made-up"}`, "disputed <nil> <nil>"},
+		{"2차가 1차의 항목을 인정하지 않음", "then-rule", `{"real":true,"item":"","later_item":"later-rule"}`, "disputed item_denied <nil>"},
+		{"목록에 없는 id", "", `{"real":true,"item":"made-up"}`, "disputed bad_answer <nil>"},
 	} {
 		h := home(c.first, c.confirm)
 		runCmd("judge-sessions")

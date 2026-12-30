@@ -162,11 +162,11 @@ func runJudgeSessions(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	if dry {
-		items, err := audit.LoadItems(home, cfg)
+		plans, err := audit.Plans(home, cfg, rows, todo)
 		if err != nil {
 			return fail(err)
 		}
-		d := dryRun{Targets: len(sc.Sessions), Pending: len(todo), Held: held, Limit: limit, Excluded: sc.Excluded, Sessions: []audit.Plan{}}
+		d := dryRun{Targets: len(sc.Sessions), Pending: len(todo), Held: held, Limit: limit, Excluded: sc.Excluded, Sessions: plans}
 		d.Zone = audit.Aggregate(sc, audit.Options{}).Zone
 		for _, s := range sc.Sessions {
 			if s.State == audit.StateUnreadable {
@@ -176,9 +176,7 @@ func runJudgeSessions(args []string, stdout, stderr io.Writer) int {
 				}
 			}
 		}
-		for i, s := range todo {
-			p := s.Plan(cfg, items)
-			d.Sessions = append(d.Sessions, p)
+		for i, p := range plans {
 			d.RecordChars += p.RecordChars
 			d.InputChars += p.InputChars
 			d.Calls += p.Calls

@@ -20,7 +20,26 @@ const (
 	WhyNoneMatched     = "none_matched"     // 미등록: 후보가 있었으나 모두 아니라고 함
 	WhyFirstMissed     = "first_missed"     // 불일치: 1차가 보고도 "없음"이라 한 전달된 항목을 2차가 고름
 	WhyRegisteredLater = "registered_later" // 미등록: 다루는 항목이 그 행동 뒤에 등록됨
+	WhyBadRef          = "bad_ref"          // 불일치: 1차가 적은 자리나 종류를 기록에서 확인할 수 없음
+	WhyBadAnswer       = "bad_answer"       // 불일치: 2차가 목록에 없는 항목을 고름
+	WhyNotReal         = "not_real"         // 불일치: 2차가 사건이 아니라고 함
+	WhyNotApplicable   = "not_applicable"   // 불일치: 1차가 고른 항목을 2차가 적용 대상이 아니라고 함. 무엇 때문인지는 NotApplied 다
+	WhyItemDenied      = "item_denied"      // 불일치: 1차가 고른 항목을 2차가 다루지 않는다고 함
+	WhyOtherItem       = "other_item"       // 불일치: 2차가 다른 항목을 고름
 )
+
+// 항목을 적용 대상이 아니라고 본 까닭(NotApplied)이다.
+const (
+	ScopeModel  = "model"
+	ScopeAgent  = "agent" // 본체나 서브에이전트 같은 역할
+	ScopeRepo   = "repo"
+	ScopeAction = "action"
+	ScopePath   = "path"
+	ScopeOther  = "other"
+)
+
+// NotAppliedScopes 는 NotApplied 의 값 전부다. 2차가 다른 값을 적으면 ScopeOther 로 둔다.
+var NotAppliedScopes = []string{ScopeModel, ScopeAgent, ScopeRepo, ScopeAction, ScopePath, ScopeOther}
 
 // 1차가 고른 항목을 무효로 본 까닭이다. 이때는 2차의 답을 그대로 쓴다.
 const (
@@ -52,6 +71,7 @@ type JudgedEvent struct {
 	Kind          string `json:"kind,omitempty"`
 	Bucket        string `json:"bucket"`
 	Why           string `json:"why,omitempty"`
+	NotApplied    string `json:"not_applied,omitempty"`      // 불일치인데, 2차가 1차의 항목을 무엇 때문에 적용 대상이 아니라고 보았는가
 	Item          string `json:"item,omitempty"`             // 사건을 다루는 항목. 없으면 비고, 답이 갈린 사건에는 적지 않는다
 	AlsoViolation bool   `json:"also_violation,omitempty"`   // 교정인데 위반으로도 잡힘
 	FirstVoid     string `json:"first_void,omitempty"`       // 1차의 항목 선택을 무효로 본 까닭
