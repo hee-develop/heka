@@ -206,9 +206,10 @@ func gitOut(ctx context.Context, home string, stdin io.Reader, args ...string) (
 	return c.Output()
 }
 
-// history 는 items/ 바로 아래 항목 파일의 이력을 한 번에 읽는다.
+// history 는 items/ 바로 아래 항목 파일의 이력을 오래된 것부터 한 번에 읽는다.
+// 커밋 시각은 초로 잘려 있어 그 초의 끝으로 본다. 원장의 줄은 커밋보다 먼저 쓰는데, 그대로 견주면 같은 초의 커밋이 앞서 보인다.
 func history(ctx context.Context, home string) ([]change, error) {
-	out, err := gitOut(ctx, home, nil, "log", "--no-renames", "--diff-filter=AMD", "--relative", "--raw", "--no-abbrev", "--format=%x00%cI", "--", "items")
+	out, err := gitOut(ctx, home, nil, "log", "--reverse", "--no-renames", "--diff-filter=AMD", "--relative", "--raw", "--no-abbrev", "--format=%x00%cI", "--", "items")
 	if err != nil {
 		return nil, err
 	}
@@ -216,7 +217,7 @@ func history(ctx context.Context, home string) ([]change, error) {
 	var at time.Time
 	for _, l := range strings.Split(string(out), "\n") {
 		if ts, ok := strings.CutPrefix(l, "\x00"); ok {
-			at = parseTS(ts)
+			at = parseTS(ts).Add(time.Second - 1)
 			continue
 		}
 		meta, name, ok := strings.Cut(l, "\t")

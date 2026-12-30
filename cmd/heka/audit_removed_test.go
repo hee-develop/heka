@@ -403,21 +403,22 @@ func TestCertainRemovedCandidatesComeFirst(t *testing.T) {
 }
 
 // 합쳐진 두 필수 항목이 모두 어김이어도 한 규칙을 어긴 것이라 1로 센다. 판정 줄은 그대로 둔다. 대체된 짝은 다른 규칙이다.
+// 표에는 남은 항목으로 센다. 그 id 가 이름 순서로 뒤에 오게 두어, 앞의 것을 그냥 남긴 것과 가른다.
 func TestMergedMustItemsAreOneViolation(t *testing.T) {
-	for decision, want := range map[string]string{"merge": "1 [live-rule:1]", "drop-old": "2 [live-rule:1 old-rule:1]"} {
+	for decision, want := range map[string]string{"merge": "1 [z-rule:1]", "drop-old": "2 [old-rule:1 z-rule:1]"} {
 		h := correctionHome(t, "")
-		h.item("live-rule", "남은 글", true)
+		h.item("z-rule", "남은 글", true)
 		h.item("old-rule", "그때의 글", true)
-		h.rows(addRow("2026-11-25T00:00:00.000Z", "old-rule"), addRow("2026-11-25T00:00:00.000Z", "live-rule"), hookRow("2026-12-01T10:00:10.000Z", "s1", "", "old-rule", "live-rule"))
+		h.rows(addRow("2026-11-25T00:00:00.000Z", "old-rule"), addRow("2026-11-25T00:00:00.000Z", "z-rule"), hookRow("2026-12-01T10:00:10.000Z", "s1", "", "old-rule", "z-rule"))
 		h.commit("2026-11-25T00:00:01Z")
-		h.remove("2026-12-05T00:00:00.000Z", "old-rule", decision, "live-rule")
+		h.remove("2026-12-05T00:00:00.000Z", "old-rule", decision, "z-rule")
 		events := []string{eventJSON("rule_violation", "m2", "m2", "가하나", "old-rule")}
 		if decision == "drop-old" {
-			events = append(events, eventJSON("rule_violation", "m2", "m2", "나둘", "live-rule"))
+			events = append(events, eventJSON("rule_violation", "m2", "m2", "나둘", "z-rule"))
 		}
-		h.first("s1", strings.Replace(answer(events...), `"items":[]`, `"items":[{"id":"old-rule","verdict":"violated"},{"id":"live-rule","verdict":"violated"}]`, 1))
+		h.first("s1", strings.Replace(answer(events...), `"items":[]`, `"items":[{"id":"old-rule","verdict":"violated"},{"id":"z-rule","verdict":"violated"}]`, 1))
 		h.confirm("가하나", "old-rule")
-		h.confirm("나둘", "live-rule")
+		h.confirm("나둘", "z-rule")
 		h.judge()
 		r, by := h.incidents(), []string{}
 		for _, it := range r.Items {
@@ -427,7 +428,7 @@ func TestMergedMustItemsAreOneViolation(t *testing.T) {
 		}
 		slices.Sort(by)
 		expect(t, decision, fmt.Sprint(r.Total.Items.Violated, " ", by), want)
-		expect(t, decision+" 판정 줄", fmt.Sprint(h.judged()[0].Items), "[{live-rule violated} {old-rule violated}]")
+		expect(t, decision+" 판정 줄", fmt.Sprint(h.judged()[0].Items), "[{old-rule violated} {z-rule violated}]")
 	}
 }
 
@@ -446,4 +447,50 @@ func TestModelScopeSeesEventsOfMergedItems(t *testing.T) {
 	expect(t, "사건", h.one()["item"], "old-rule")
 	v := h.total()
 	expect(t, "어김", fmt.Sprint(verdict(v, "violated"), " ", v["out_of_scope_items"]), "0 1")
+}
+
+// 커밋 시각은 초로 잘려, 등록과 같은 초의 커밋이 등록 줄보다 앞서 보인다. 그래도 등록이 먼저다.
+func TestCommitInTheSecondOfTheRegistration(t *testing.T) {
+	later := func(h auditHome) {
+		h.first("s1", answer(eventJSON("user_correction", "m3", "m2", "가하나 live-rule", "")))
+		h.write(filepath.Join(h.fake, "confirm", "가하나"), `{"real":true,"item":"","later_item":"live-rule"}`)
+	}
+	h := correctionHome(t, "")
+	h.item("live-rule", "글", false)
+	h.rows(addRow("2026-12-02T00:00:00.500Z", "live-rule"))
+	h.commit("2026-12-02T00:00:00Z")
+	later(h)
+	e := h.one()
+	expect(t, "나중에 등록", fmt.Sprint(e["bucket"], " ", e["why"]), "unregistered registered_later")
+	has(t, "2차", h.input(2), "- id: live-rule\n  등록: 2026-12-02 00:00:00\n")
+
+	// again 은 지우고 다시 등록하면서 그때마다 같은 초에 커밋한다.
+	again := func(h auditHome, second, retired, added string) {
+		h.rows(retireRow(second+retired, "live-rule"))
+		_ = os.Remove(filepath.Join(h.home, "items", "live-rule.md"))
+		h.commit(second + "Z")
+		h.item("live-rule", "고친 글", false)
+		h.rows(addRow(added, "live-rule"))
+		h.commit(added[:19] + "Z")
+	}
+	live := func() auditHome {
+		h := correctionHome(t, "")
+		h.item("live-rule", "글", false)
+		h.rows(addRow("2026-11-20T00:00:00.500Z", "live-rule"))
+		h.commit("2026-11-20T00:00:00Z")
+		return h
+	}
+	h = live()
+	again(h, "2026-12-01T10:00:10", ".200Z", "2026-12-01T10:01:20.500Z")
+	later(h)
+	e = h.one()
+	expect(t, "빈 기간", fmt.Sprint(e["bucket"], " ", e["why"]), "unregistered registered_later")
+
+	// 한 초 안에 지우고 다시 등록한 커밋 둘은 이력의 순서대로 본다. 뒤집으면 다음에 고칠 때까지 없던 것이 된다.
+	h = live()
+	again(h, "2026-11-21T00:00:00", ".100Z", "2026-11-21T00:00:00.600Z")
+	h.rows(retireRow("2026-12-04T23:59:30.000Z", "live-rule"), addRow("2026-12-05T00:00:00.000Z", "live-rule"))
+	h.first("s1", answer(eventJSON("user_correction", "m3", "m2", "가하나 live-rule", "")))
+	h.confirm("가하나", "live-rule")
+	expect(t, "한 초 안의 재등록", h.one()["bucket"], "not_delivered")
 }
