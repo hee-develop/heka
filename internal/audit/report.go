@@ -222,8 +222,12 @@ type Failure struct {
 type Outside struct {
 	Incidents int `json:"incidents"`
 	Disputed  int `json:"disputed"`
-	Items     int `json:"items"`    // 필수 항목 판정. 세션이 끝난 날짜로 본다
-	Sessions  int `json:"sessions"` // 사건이 범위 밖에만 있는 세션
+	Items     int `json:"items"` // 필수 항목 판정. 세션이 끝난 날짜로 본다
+	// 위의 셋 가운데 적용 대상이 아닌 모델의 것
+	OutIncidents int `json:"out_of_scope_incidents,omitempty"`
+	OutDisputed  int `json:"out_of_scope_disputed,omitempty"`
+	OutItems     int `json:"out_of_scope_items,omitempty"`
+	Sessions     int `json:"sessions"` // 사건이 범위 밖에만 있는 세션
 }
 
 // Report 는 집계 결과다. Zone 은 날짜를 묶은 시간대다.
@@ -332,6 +336,8 @@ func Aggregate(sc Scanned, o Options) Report {
 	r := Report{Zone: zone(sc.Range.loc(), time.Now()), Failures: []Failure{}, Since: sc.Range.Since, Until: sc.Range.Until, By: o.By, Split: o.Split, Warnings: []string{}, Items: []ItemCount{},
 		Versions: map[int]int{}, Excluded: sc.Excluded, Scope: o.Scope}
 	scope, dropped := newModelScope(o.Scope), outOfScope{}
+	counted := map[string]bool{} // 대상 밖이 아니어서 센 것이 있는 항목
+	var seen []string            // 집계한 세션의 본체 모델
 	total := []*span{{b: Bucket{Label: "전체"}, rg: sc.Range}}
 	var periods, halves []*span
 	if o.By != "" {
@@ -392,6 +398,7 @@ func Aggregate(sc Scanned, o Options) Report {
 		}
 		r.Versions[s.Judged.Version]++
 		judgedChars = append(judgedChars, s.Judged.Chars)
+		seen = append(seen, s.models()...)
 		var mine []ledger.JudgedEvent
 		within, outside := 0, 0
 		for _, e := range s.Judged.Events {
@@ -403,31 +410,43 @@ func Aggregate(sc Scanned, o Options) Report {
 			}
 			disputed := e.Bucket == ledger.BucketDisputed
 			scoped := scope.event(s, e)
-			if scoped == scopeOut {
-				if on(e.TS, s, func(b *Bucket) { b.leaveOut(disputed) }) {
-					for _, id := range picks(e) {
-						if x := dropped.at(id); disputed {
-							x.Disputed++
-						} else {
-							x.Incidents++
-						}
-					}
-				}
-				continue
+			leave := scoped == scopeOut
+			if !leave {
+				mine = append(mine, e)
 			}
-			mine = append(mine, e)
 			in := on(e.TS, s, func(b *Bucket) {
+				if leave {
+					b.leaveOut(disputed)
+					return
+				}
 				b.event(e)
 				if scoped == scopeUnknown {
 					b.ScopeUnknown++
 				}
 			})
+			for _, id := range picks(e) {
+				switch {
+				case !in:
+				case !leave:
+					counted[id] = true
+				case disputed:
+					dropped.at(id).Disputed++
+				default:
+					dropped.at(id).Incidents++
+				}
+			}
 			switch {
 			case !in && disputed:
 				r.Outside.Disputed++
+				if leave {
+					r.Outside.OutDisputed++
+				}
 			case !in:
 				r.Outside.Incidents++
 				outside++
+				if leave {
+					r.Outside.OutIncidents++
+				}
 			case !disputed:
 				within++
 			}
@@ -439,12 +458,14 @@ func Aggregate(sc Scanned, o Options) Report {
 			on(ts, s, func(b *Bucket) { b.Unmerged++ })
 		}
 		for _, it := range s.Judged.Items {
-			d := sc.Range.day(s.End)
+			d, out := sc.Range.day(s.End), scope.item(s, it) == scopeOut
 			if !sc.Range.has(d) {
 				r.Outside.Items++
+				if out {
+					r.Outside.OutItems++
+				}
 				continue
 			}
-			out := scope.item(s, it) == scopeOut
 			for _, p := range all {
 				switch {
 				case !p.rg.has(d):
@@ -458,6 +479,7 @@ func Aggregate(sc Scanned, o Options) Report {
 				dropped.at(it.ID).Items++
 				continue
 			}
+			counted[it.ID] = true
 			if items[it.ID] == nil {
 				items[it.ID] = &ItemCount{ID: it.ID}
 			}
@@ -486,6 +508,7 @@ func Aggregate(sc Scanned, o Options) Report {
 		return strings.Compare(a.ID, b.ID)
 	})
 	r.warn(o)
+	r.warnScope(o, seen, counted)
 	return r
 }
 
@@ -533,8 +556,8 @@ func (r *Report) warn(o Options) {
 	case t.Targets > 0 && t.Coverage < o.MinCoverage:
 		add("커버리지가 낮습니다: 대상 %d개 가운데 %d개만 판정했습니다(%d%%, 기준 %d%%).", t.Targets, t.Judged, t.Coverage, o.MinCoverage)
 	}
-	if t.Judged > 0 && t.Incidents == 0 && r.Outside.Incidents > 0 {
-		add("이 기간의 사건은 0건이지만, 여기 센 세션의 사건 %d건이 기간 밖에 있습니다.", r.Outside.Incidents)
+	if n := r.Outside.Incidents - r.Outside.OutIncidents; t.Judged > 0 && t.Incidents == 0 && n > 0 {
+		add("이 기간의 사건은 0건이지만, 여기 센 세션의 사건 %d건이 기간 밖에 있습니다.", n)
 	}
 	if t.Unreadable > 0 {
 		add("기록을 읽지 못한 세션이 %d개 있습니다(파일이나 경로가 없거나 형식을 알아보지 못함). 그중 프롬프트가 한 번 이하인 것이 %d개입니다. 거기서 난 사건은 아래에 없습니다.", t.Unreadable, t.OnePrompt)
@@ -545,16 +568,32 @@ func (r *Report) warn(o Options) {
 	if t.DisputedRate >= disputedWarn && t.Incidents+t.Disputed >= disputedLeast {
 		add("두 번 물은 답이 갈린 비율이 높습니다: 찾은 %d건 가운데 %d건(%d%%). 사건 수를 믿기 전에 근거 파일을 보세요.", t.Incidents+t.Disputed, t.Disputed, t.DisputedRate)
 	}
-	if len(o.NoSuchItems) > 0 {
-		add("session_judge.model_scope 에 적힌 항목이 없습니다: %s. 이 설정은 아무것도 빼지 않습니다.", strings.Join(o.NoSuchItems, ", "))
-	}
-	if t.ScopeUnknown > 0 {
-		add("본체의 모델이나 고른 항목을 알 수 없어 model_scope 로 가리지 못하고 그대로 센 것이 %d건 있습니다(사건과 불일치).", t.ScopeUnknown)
-	}
 	if len(r.Versions) > 1 {
 		add("서로 다른 판으로 판정한 세션이 섞여 있어 앞뒤를 견주기 어렵습니다. --rejudge 로 다시 판정하세요.")
 	} else if n := len(r.Versions); n == 1 && r.Versions[o.Version] == 0 {
 		add("모든 세션이 지금 설정의 판(%d)이 아닌 판으로 판정돼 있습니다.", o.Version)
+	}
+}
+
+// warnScope 는 model_scope 가 뜻과 다르게 걸렸을 만한 것을 알린다. 잘못 적은 글롭은 항목의 것을 모두 빼서 나아진 것처럼 보인다.
+func (r *Report) warnScope(o Options, seen []string, counted map[string]bool) {
+	add := func(f string, a ...any) { r.Warnings = append(r.Warnings, fmt.Sprintf(f, a...)) }
+	if len(o.NoSuchItems) > 0 {
+		add("session_judge.model_scope 에 적힌 항목이 없습니다: %s. 이 설정은 아무것도 빼지 않습니다.", strings.Join(o.NoSuchItems, ", "))
+	}
+	slices.Sort(seen)
+	if seen = slices.Compact(seen); len(seen) > 0 { // 모델을 하나도 모르면 빠지는 것도 없다
+		for _, x := range unmatched(o.Scope, seen) {
+			add("session_judge.model_scope 의 %s 에 적힌 %q 는 집계한 세션의 본체 모델 가운데 하나에도 맞지 않습니다. 본 모델: %s", x[0], x[1], strings.Join(seen, ", "))
+		}
+	}
+	for _, x := range r.Out {
+		if !counted[x.ID] {
+			add("%s 의 것이 모두 대상 밖으로 빠졌습니다(사건 %d, 불일치 %d, 판정 %d). 그 모델의 세션이 없었는지, model_scope 를 잘못 적었는지 확인하세요.", x.ID, x.Incidents, x.Disputed, x.Items)
+		}
+	}
+	if n := r.Total.ScopeUnknown; n > 0 {
+		add("본체의 모델이나 고른 항목을 알 수 없어 model_scope 로 가리지 못하고 그대로 센 것이 %d건 있습니다(사건과 불일치).", n)
 	}
 }
 
@@ -581,7 +620,11 @@ func (r Report) Text() string {
 	fmt.Fprintf(&b, "- 세션: 대상 %d, 판정 %d (커버리지 %d%%), 읽기 실패 %d(그중 프롬프트 한 번 이하 %d), 마지막 시도 실패 %d, 다시 판정할 것 %d\n", t.Targets, t.Judged, t.Coverage, t.Unreadable, t.OnePrompt, t.Failed, r.Stale)
 	fmt.Fprintf(&b, "- 사건: %d (세션당 %.2f). 사용자 교정 %d(그중 위반으로도 잡힘 %d), 알려진 규칙 위반 %d\n", t.Incidents, t.PerSession, t.Corrections, t.Both, t.Violations)
 	if o := r.Outside; o != (Outside{}) {
-		fmt.Fprintf(&b, "- 범위 밖: 사건 %d, 불일치 %d, 필수 항목 판정 %d. 위에 센 세션의 것이지만 날짜가 범위 밖이라 세지 않았다. 사건이 범위 밖에만 있는 세션 %d\n", o.Incidents, o.Disputed, o.Items, o.Sessions)
+		scoped := ""
+		if len(r.Scope) > 0 {
+			scoped = fmt.Sprintf("(그중 대상 밖 모델의 것 사건 %d, 불일치 %d, 판정 %d)", o.OutIncidents, o.OutDisputed, o.OutItems)
+		}
+		fmt.Fprintf(&b, "- 범위 밖: 사건 %d, 불일치 %d, 필수 항목 판정 %d%s. 위에 센 세션의 것이지만 날짜가 범위 밖이라 세지 않았다. 사건이 범위 밖에만 있는 세션 %d\n", o.Incidents, o.Disputed, o.Items, scoped, o.Sessions)
 	}
 	fmt.Fprintf(&b, "- 한 행동에 교정과 위반이 따로 남은 것: %d. 한쪽에 항목이 없어 합치지 못했고, 같은 잘못이 두 건으로 세였을 수 있다\n", t.Unmerged)
 	fmt.Fprintf(&b, "- 불일치: %d (찾은 것의 %d%%). 사건 수에 넣지 않았다. 그중 1차가 놓친 전달된 항목을 2차가 고른 것 %d\n", t.Disputed, t.DisputedRate, t.FirstMissed)
@@ -620,10 +663,18 @@ func (r Report) Text() string {
 	slices.Sort(vs)
 	fmt.Fprintf(&b, "- 판: %s\n\n", orAll(strings.Join(vs, ", "), "없음"))
 	table := func(title string, bs []Bucket) {
-		fmt.Fprintf(&b, "## %s\n\n| 기간 | 대상 | 판정 | 읽기 실패 | 커버리지 | 전달됐는데 위반 | 있는데 전달 안 됨 | 미등록 | 기준 모름 | 불일치 | 사건 | 세션당 | 지킴 | 어김 | 갈림 |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n", title)
+		head, rule := "", "" // 열은 설정이 있을 때만 더한다
+		if len(r.Scope) > 0 {
+			head, rule = " 대상 밖(사건/불일치/판정) |", "---|"
+		}
+		fmt.Fprintf(&b, "## %s\n\n| 기간 | 대상 | 판정 | 읽기 실패 | 커버리지 | 전달됐는데 위반 | 있는데 전달 안 됨 | 미등록 | 기준 모름 | 불일치 | 사건 | 세션당 | 지킴 | 어김 | 갈림 |%s\n|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|%s\n", title, head, rule)
 		for _, x := range bs {
-			fmt.Fprintf(&b, "| %s | %d | %d | %d | %d%% | %d | %d | %d | %d | %d | %d | %.2f | %d | %d | %d |\n", x.Label, x.Targets, x.Judged, x.Unreadable, x.Coverage,
+			fmt.Fprintf(&b, "| %s | %d | %d | %d | %d%% | %d | %d | %d | %d | %d | %d | %.2f | %d | %d | %d |", x.Label, x.Targets, x.Judged, x.Unreadable, x.Coverage,
 				x.Delivered, x.NotDelivered, x.Unregistered, x.TimeUnknown, x.Disputed, x.Incidents, x.PerSession, x.Items.Kept, x.Items.Violated, x.Items.Split)
+			if len(r.Scope) > 0 {
+				fmt.Fprintf(&b, " %d/%d/%d |", x.OutOfScope, x.OutDisputed, x.OutItems)
+			}
+			b.WriteString("\n")
 		}
 		b.WriteString("\n")
 	}

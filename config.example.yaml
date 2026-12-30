@@ -191,6 +191,7 @@ session_judge:
   min_coverage: 50      # 커버리지(%)가 이보다 낮으면 경고하고 종료 코드 1 로 끝냅니다. 새로 드러난 읽기 실패나 판정 실패가 있어도 같습니다. --notify 를 주었고 review.notify_command 가 있으면 알림도 보냅니다
   # model_scope: 적은 항목은 models 의 글롭에 맞는 본체 모델의 행동에만 셉니다. 나머지는 "적용 대상이 아닌 모델"로 따로 보입니다.
   # 측정의 집계에만 적용되고 훅의 주입과 검사는 바꾸지 않습니다. 바꿔도 version 을 올리거나 다시 판정할 필요가 없습니다.
+  # 글롭은 대소문자를 구별하고 모델 이름 전체와 견줍니다. 집계한 세션의 어느 모델에도 맞지 않으면 heka incidents 가 경고합니다.
   # model_scope:
   #   - item: some-rule-id
   #     models: ["claude-fable-*"]

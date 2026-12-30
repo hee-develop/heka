@@ -33,19 +33,23 @@ type ModelScope struct {
 	Models []string `yaml:"models" json:"models"`
 }
 
-// checkModelScope 는 잘못 적은 것을 찾는다. 놔두면 조용히 다르게 센 숫자가 나온다.
+// checkModelScope 는 앞뒤의 공백을 다듬고 잘못 적은 것을 찾는다. 놔두면 조용히 다르게 센 숫자가 나온다.
 func checkModelScope(list []ModelScope) error {
 	seen := map[string]bool{}
-	for _, x := range list {
-		if strings.TrimSpace(x.Item) == "" || len(x.Models) == 0 {
+	for i := range list {
+		list[i].Item = strings.TrimSpace(list[i].Item)
+		x := list[i]
+		if x.Item == "" || len(x.Models) == 0 {
 			return fmt.Errorf("session_judge.model_scope 에는 item 과 models 가 모두 있어야 함")
 		}
 		if seen[x.Item] {
 			return fmt.Errorf("session_judge.model_scope 에 %s 가 두 번 있음", x.Item)
 		}
 		seen[x.Item] = true
-		for _, g := range x.Models {
-			if _, err := path.Match(g, ""); err != nil || strings.TrimSpace(g) == "" {
+		for k, g := range x.Models {
+			g = strings.TrimSpace(g)
+			x.Models[k] = g
+			if _, err := path.Match(g, ""); err != nil || g == "" {
 				return fmt.Errorf("session_judge.model_scope 의 %s 에 잘못된 models 가 있음: %q", x.Item, g)
 			}
 		}

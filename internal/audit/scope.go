@@ -61,13 +61,16 @@ func (m modelScope) event(s *Session, e ledger.JudgedEvent) scoping {
 }
 
 // item 은 필수 항목의 판정을 가린다. 세션의 모델이 모두 대상 밖이면 어떤 판정이든 뺀다.
+// 다만 그 항목의 사건이나 불일치 가운데 모델을 모르는 것이 있으면 그것을 센 것과 맞춰 판정도 센다.
 // 도중에 모델이 바뀐 세션이면 그 항목의 사건(없으면 불일치)을 보고, 그것이 모두 대상 밖일 때만 뺀다.
 func (m modelScope) item(s *Session, it ledger.JudgedItem) scoping {
 	if _, ok := m[it.ID]; !ok {
 		return scopeIn
 	}
 	names := s.models()
-	if len(names) == 0 {
+	if len(names) == 0 || slices.ContainsFunc(s.Judged.Events, func(e ledger.JudgedEvent) bool {
+		return slices.Contains(picks(e), it.ID) && m.of(it.ID, s.model(e)) == scopeUnknown
+	}) {
 		return scopeUnknown
 	}
 	if !slices.ContainsFunc(names, func(n string) bool { return m.of(it.ID, n) == scopeIn }) {
@@ -155,6 +158,18 @@ func (o outOfScope) list() (out []OutOfScope) {
 	slices.SortFunc(out, func(a, b OutOfScope) int {
 		return cmp.Or(b.Incidents-a.Incidents, b.Disputed-a.Disputed, b.Items-a.Items, cmp.Compare(a.ID, b.ID))
 	})
+	return out
+}
+
+// unmatched 는 집계에서 본 어느 모델에도 맞지 않는 글롭을 항목과 함께 돌려준다.
+func unmatched(list []config.ModelScope, seen []string) (out [][2]string) {
+	for _, x := range list {
+		for _, g := range x.Models {
+			if !slices.ContainsFunc(seen, func(n string) bool { ok, _ := path.Match(g, n); return ok }) {
+				out = append(out, [2]string{x.Item, g})
+			}
+		}
+	}
 	return out
 }
 
