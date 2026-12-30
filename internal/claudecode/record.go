@@ -43,6 +43,10 @@ type Entry struct {
 	Text  string
 	Cwd   string // 그때의 작업 폴더
 	Model string // 에이전트의 토막을 쓴 모델. 모르면 빈 값이다
+
+	Branch int // 대화의 가지. 0 이 처음 가지이고, 되감을 때마다 하나씩 는다
+	line   int // 기록에서의 줄 번호
+	group  int // 함께 묶이는 줄(한 메시지와 그 도구 결과)
 }
 
 // Found 는 에이전트가 직접 찾아(heka_find, heka find) 받은 항목이다. Text 는 결과에 적힌 주입문의 첫 줄이다.
@@ -59,6 +63,9 @@ type Record struct {
 	Replies  int     // 에이전트의 줄로 보이는 것의 수. 다른 칸을 알아보지 못한 줄도 센다
 	Entries  []Entry // Seen 의 순서다
 	Found    []Found
+
+	branches []branch
+	spots    []spot
 }
 
 // IsMainTranscript 는 경로가 그 세션의 Claude Code 본체 기록인가. 본체 기록의 파일 이름은 세션 id 다.
@@ -111,7 +118,7 @@ func ReadRecord(path string, toolPrefixes []string) (*Record, error) {
 		entry int
 		find  bool
 	}
-	rec := &Record{}
+	rec, tr, n := &Record{}, newTree(), 0 // n 은 줄 번호다
 	asks, seen, calls := map[string]bool{}, map[string]bool{}, map[string]call{}
 	began := map[string]time.Time{} // message.id → 그 메시지의 첫 줄의 시각
 	var latest time.Time            // 지금까지 읽은 줄의 가장 늦은 시각
@@ -119,11 +126,13 @@ func ReadRecord(path string, toolPrefixes []string) (*Record, error) {
 		if strings.TrimSpace(text) == "" {
 			return
 		}
-		// 작업 중에 보낸 메시지는 두 줄로 남을 수 있다. 바로 앞의 사용자 글과 같으면 한 번만 센다.
-		if n := len(rec.Entries); kind == EntryUser && n > 0 && rec.Entries[n-1].Kind == EntryUser && rec.Entries[n-1].Text == text {
+		g := tr.group["u:"+l.UUID]
+		b := tr.of[g]
+		// 작업 중에 보낸 메시지는 두 줄로 남을 수 있다. 바로 앞의 사용자 글과 같으면 한 번만 센다. 되감고 다시 보낸 같은 글은 다른 가지의 말이다.
+		if i := len(rec.Entries); kind == EntryUser && i > 0 && rec.Entries[i-1].Kind == EntryUser && rec.Entries[i-1].Text == text && rec.Entries[i-1].Branch == b {
 			return
 		}
-		e := Entry{UUID: l.UUID, Time: l.Timestamp, Began: l.Timestamp, Kind: kind, Text: text, Cwd: l.Cwd}
+		e := Entry{UUID: l.UUID, Time: l.Timestamp, Began: l.Timestamp, Kind: kind, Text: text, Cwd: l.Cwd, Branch: b, line: n, group: g}
 		if t, ok := began[l.Message.ID]; ok && kind != EntryUser {
 			e.Began = t
 		}
@@ -138,11 +147,16 @@ func ReadRecord(path string, toolPrefixes []string) (*Record, error) {
 	r := bufio.NewReaderSize(f, 1<<20)
 	for {
 		line, rerr := r.ReadBytes('\n')
+		n++
 		var l recordLine
 		var lerr error
 		maybe := mayHoldUserText(line) || bytes.Contains(line, []byte(`"assistant"`))
 		if maybe {
 			lerr = json.Unmarshal(line, &l) // 칸 하나의 꼴이 달라 실패해도 알아본 칸은 채워진다
+		}
+		var link linkLine
+		if json.Unmarshal(line, &link) == nil {
+			tr.add(link, n, groupKeys(l))
 		}
 		if l.Type == "assistant" && !l.IsSidechain {
 			rec.Replies++
@@ -203,11 +217,32 @@ func ReadRecord(path string, toolPrefixes []string) (*Record, error) {
 		if rerr != nil {
 			if errors.Is(rerr, io.EOF) {
 				slices.SortStableFunc(rec.Entries, func(a, b Entry) int { return a.Seen.Compare(b.Seen) })
+				rec.branches, rec.spots = tr.branches, tr.spots
 				return rec, nil
 			}
 			return nil, rerr
 		}
 	}
+}
+
+// groupKeys 는 한 묶음으로 볼 줄들이 함께 갖는 이름이다: 메시지의 id, 도구 호출의 id.
+func groupKeys(l recordLine) (keys []string) {
+	if l.Type == "assistant" && l.Message.ID != "" {
+		keys = append(keys, "m:"+l.Message.ID)
+	}
+	var parts []recordPart
+	if json.Unmarshal(l.Message.Content, &parts) != nil {
+		return keys
+	}
+	for _, p := range parts {
+		switch {
+		case l.Type == "assistant" && p.Type == "tool_use" && p.ID != "":
+			keys = append(keys, "t:"+p.ID)
+		case l.Type == "user" && p.Type == "tool_result" && p.ToolUseID != "":
+			keys = append(keys, "t:"+p.ToolUseID)
+		}
+	}
+	return keys
 }
 
 // 도구 호출을 거절한 결과에서 사용자의 글을 둘러싼 안내다.

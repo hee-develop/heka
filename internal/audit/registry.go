@@ -77,7 +77,8 @@ func earliest(m map[string]time.Time, id string, t time.Time) {
 type delivery struct {
 	at         time.Time
 	hash, text string
-	lookup     bool // 훅이 넣은 것이 아니라 에이전트가 조회로 봄
+	event      string // 넣은 훅의 이름. 조회로 봤으면 빈 값
+	lookup     bool   // 훅이 넣은 것이 아니라 에이전트가 조회로 봄
 }
 
 // lastBefore 는 t 보다 엄격히 앞선 전달 가운데 마지막 것이다.

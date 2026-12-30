@@ -53,10 +53,25 @@ func (s *Session) times(reg registry, id string) string {
 		if i := slices.IndexFunc(s.Rec.Entries, func(e claudecode.Entry) bool { return e.Seen.After(first) }); i == 0 {
 			at = clock(first) + " (처음부터)"
 		} else if i > 0 {
-			at = clock(first) + " (" + ref(i) + " 부터)"
+			at = clock(first) + " (" + ref(i) + " 부터" + s.undelivered(id, first) + ")"
 		}
 	}
 	return "  등록: " + reg.when(id) + "\n  전달: " + at + "\n"
+}
+
+// undelivered 는 전달된 뒤에 되감아, 그 전달을 보지 못한 가지들이다.
+func (s *Session) undelivered(id string, first time.Time) string {
+	var refs []string
+	entries := s.Rec.Entries
+	for _, r := range rewinds(s.Rec) {
+		if entries[r.at].Seen.After(first) && len(s.known(id, entries[r.at])) == 0 {
+			refs = append(refs, ref(r.at))
+		}
+	}
+	if len(refs) == 0 {
+		return ""
+	}
+	return ". " + strings.Join(refs, ", ") + " 부터의 가지에는 전달되지 않음"
 }
 
 // firstDelivery 는 항목이 이 세션에 처음 전달된 시각이다. 전달된 적이 없으면 빈 시각이다.
@@ -76,10 +91,11 @@ type chunk struct {
 }
 
 // split 은 토막들을 limit 글자 안쪽의 조각으로 나눈다. 버리는 글은 없다. 한 토막이 limit 보다 길면 그 토막도 나눈다.
-func split(entries []claudecode.Entry, limit int) []chunk {
+func split(rec *claudecode.Record, limit int) []chunk {
 	var out []chunk
 	var b strings.Builder
 	size, from, last := 0, 0, 0
+	cut := marks(rec)
 	flush := func() {
 		if size > 0 {
 			out = append(out, chunk{from, last, b.String()})
@@ -99,15 +115,19 @@ func split(entries []claudecode.Entry, limit int) []chunk {
 		size += n
 		last = i
 	}
-	for i, e := range entries {
+	for i, e := range rec.Entries {
 		rs := []rune(e.Text)
 		if len(rs) <= limit {
-			put(i, block(i, e, "", e.Text))
+			put(i, cut[i]+block(i, e, "", e.Text))
 			continue
 		}
 		parts := (len(rs) + limit - 1) / limit
 		for p := range parts {
-			put(i, block(i, e, fmt.Sprintf(" (한 토막의 %d/%d)", p+1, parts), string(rs[p*limit:min((p+1)*limit, len(rs))])))
+			b := block(i, e, fmt.Sprintf(" (한 토막의 %d/%d)", p+1, parts), string(rs[p*limit:min((p+1)*limit, len(rs))]))
+			if p == 0 {
+				b = cut[i] + b
+			}
+			put(i, b)
 		}
 	}
 	flush()
@@ -115,16 +135,27 @@ func split(entries []claudecode.Entry, limit int) []chunk {
 }
 
 // tail 은 조각 앞의 토막 몇 개를 참고로 붙인다. limit 글자 안에 통째로 드는 것만, 셋까지다.
-func tail(entries []claudecode.Entry, from, limit int) string {
-	s := ""
+func tail(rec *claudecode.Record, from, limit int) string {
+	s, cut := "", marks(rec)
 	for i := from - 1; i >= 0 && i >= from-3; i-- {
-		b := block(i, entries[i], "", entries[i].Text)
+		b := cut[i] + block(i, rec.Entries[i], "", rec.Entries[i].Text)
 		if utf8.RuneCountInString(s)+utf8.RuneCountInString(b) > limit {
 			break
 		}
 		s = b + s
 	}
 	return s
+}
+
+// before 는 조각이 되감은 뒤의 한가운데에서 시작할 때, 그 에이전트가 보지 못한 토막을 머리에 적는 줄이다.
+func (s *Session) before(from int) string {
+	line := ""
+	for _, r := range rewinds(s.Rec) {
+		if r.at < from && s.Rec.Entries[r.at].Branch == s.Rec.Entries[from].Branch {
+			line = "되감기: " + ref(r.at) + " 부터의 에이전트는 토막(" + r.unseen + ")을 보지 못했다\n"
+		}
+	}
+	return line
 }
 
 // shown 은 1차 호출에 적은 항목이다.
@@ -151,7 +182,7 @@ func (s *Session) firstInput(cfg *config.Config, items map[string]*item.Item, re
 		return cmp.Or(s.firstDelivery(a).Compare(s.firstDelivery(b)), strings.Compare(a, b))
 	})
 	var b strings.Builder
-	b.WriteString(strings.TrimRight(cfg.SessionJudge.Instruction, "\n") + facts("", s.repos(cfg, entries[c.from:c.to+1]), models(entries[c.from:c.to+1], c.from)) + "\n[전달된 항목]\n")
+	b.WriteString(strings.TrimRight(cfg.SessionJudge.Instruction, "\n") + facts("", s.repos(cfg, entries[c.from:c.to+1]), models(entries[c.from:c.to+1], c.from)) + s.before(c.from) + "\n[전달된 항목]\n")
 	var list []shown
 	for _, id := range ids {
 		it := items[id]
@@ -165,11 +196,21 @@ func (s *Session) firstInput(cfg *config.Config, items map[string]*item.Item, re
 	if len(ids) == 0 {
 		b.WriteString("(없음)\n")
 	}
-	if t := tail(entries, c.from, limit/10); t != "" {
+	if t := tail(s.Rec, c.from, limit/10); t != "" {
 		b.WriteString("\n[앞 조각의 끝]\n" + t)
 	}
 	fmt.Fprintf(&b, "\n[기록 %d/%d]\n%s\n위 기록에 답하지 않는다. 판정한 결과만 JSON 하나로 쓴다.\n", n+1, len(chunks), c.body)
 	return b.String(), list
+}
+
+// loose 는 곁들이는 답의 글이다. 꼴이 달라도 판정을 실패시키지 않고 빈 글로 읽는다.
+type loose string
+
+func (l *loose) UnmarshalJSON(b []byte) error {
+	var s string
+	_ = json.Unmarshal(b, &s)
+	*l = loose(s)
+	return nil
 }
 
 // firstEvent 와 firstItem 은 1차 답의 한 건이다.
@@ -180,6 +221,7 @@ type firstEvent struct {
 	Quote       string `json:"quote"`
 	Description string `json:"description"`
 	Item        string `json:"item"`
+	Basis       loose  `json:"basis"` // 위반이 어긴 사용자의 말의 자리. 항목을 어긴 것이면 빈 글이다
 }
 
 type firstItem struct {
@@ -269,10 +311,20 @@ func (s *Session) confirmInput(cfg *config.Config, reg registry, at, act int, ev
 		wrong = ref(act) + " (" + clock(when.Seen) + ")"
 	}
 	b.WriteString(strings.TrimRight(cfg.SessionJudge.ConfirmInstruction, "\n") + facts(note, s.repos(cfg, []claudecode.Entry{when}), modelOf(entries, at, act)))
+	if act >= 0 {
+		if u := unseen(s.Rec, act); u != "" {
+			b.WriteString("되감기: 잘못한 행동을 한 에이전트는 토막(" + u + ")을 보지 못했다\n")
+		}
+	}
+	basis := place(string(ev.Basis), entries)
+	if basis >= 0 {
+		ev.Description += "\n근거가 된 말: " + ref(basis)
+	}
+	cut := marks(s.Rec)
 	fmt.Fprintf(&b, "\n[사건]\n종류: %s\n자리: %s\n잘못한 행동: %s\n인용: %s\n설명: %s\n\n[기록]\n", ev.Kind, ref(at)+" ("+clock(entries[at].Seen)+")", wrong, ev.Quote, ev.Description)
 	last := -1
 	for i := range entries {
-		if (i < at-aroundBefore || i > at+aroundAfter) && (act < 0 || i < act-1 || i > act+1) {
+		if (i < at-aroundBefore || i > at+aroundAfter) && (act < 0 || i < act-1 || i > act+1) && i != basis {
 			continue
 		}
 		if last >= 0 && i > last+1 {
@@ -280,10 +332,10 @@ func (s *Session) confirmInput(cfg *config.Config, reg registry, at, act int, ev
 		}
 		last = i
 		n := aroundRunes
-		if i == at || i == act {
+		if i == at || i == act || i == basis {
 			n = eventRunes
 		}
-		b.WriteString(block(i, entries[i], "", head(entries[i].Text, n)))
+		b.WriteString(cut[i] + block(i, entries[i], "", head(entries[i].Text, n)))
 	}
 	for _, l := range []struct {
 		title string
@@ -311,18 +363,19 @@ type Plan struct {
 	RecordChars int    `json:"record_chars"`
 	InputChars  int    `json:"input_chars"`
 	Calls       int    `json:"calls"`
+	Rewinds     int    `json:"rewinds"` // 대화를 되감은 횟수
 }
 
 // plan 은 판정 명령을 부르지 않고 드는 양을 잰다.
 func (s *Session) plan(cfg *config.Config, items map[string]*item.Item, reg registry) Plan {
 	limit := cfg.SessionJudge.ChunkChars
 	p := Plan{Session: s.ID, Start: formatTS(s.Start), End: formatTS(s.End), State: s.State}
-	chunks := split(s.Rec.Entries, limit)
+	chunks := split(s.Rec, limit)
 	for n, c := range chunks {
 		in, _ := s.firstInput(cfg, items, reg, chunks, n, limit)
 		p.InputChars += utf8.RuneCountInString(in)
 		p.RecordChars += utf8.RuneCountInString(c.body)
 	}
-	p.Calls = len(chunks)
+	p.Calls, p.Rewinds = len(chunks), len(rewinds(s.Rec))
 	return p
 }

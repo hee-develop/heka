@@ -180,7 +180,7 @@ func (j *Judge) ask(ctx context.Context, sj *ledger.SessionJudge, in string) (st
 func (j *Judge) judge(ctx context.Context, s *Session, sj *ledger.SessionJudge, ev *Evidence) (string, error) {
 	c := j.cfg.SessionJudge
 	entries := s.Rec.Entries
-	chunks := split(entries, c.ChunkChars)
+	chunks := split(s.Rec, c.ChunkChars)
 	done := map[firstEvent]bool{}
 	answers := map[string][]string{} // 필수 항목 → 조각마다의 답
 	for n, ch := range chunks {
@@ -238,11 +238,25 @@ func (j *Judge) judge(ctx context.Context, s *Session, sj *ledger.SessionJudge, 
 				wrong = fe.Ref // 위반은 드러난 자리가 곧 잘못한 행동이다
 			}
 			act := place(wrong, entries)
+			basis, hidden := s.basis(fe, at, act)
+			if hidden {
+				// 에이전트가 보지 못한 가지의 말을 어겼다는 지목이다. 인정하지 않고 다시 묻지도 않는다.
+				e.UUID, e.Action, e.TS = entries[at].UUID, entries[act].UUID, formatTS(entries[act].Time)
+				e.Bucket, e.Why = ledger.BucketDisputed, ledger.WhyUnseenBasis
+				ev.Events = append(ev.Events, e)
+				continue
+			}
+			if fe.Basis = ""; basis >= 0 {
+				fe.Basis = loose(ref(basis))
+			}
 			if act > at || (act >= 0 && entries[act].Kind == claudecode.EntryUser) {
 				act = -1 // 드러난 뒤의 것이나 사용자의 말은 잘못한 행동일 수 없다
 			}
 			if act >= 0 && fe.Kind == ledger.KindUserCorrection && entries[act].Began.After(entries[at].Time) {
 				act, e.LateAction = -1, true // 교정을 보낼 때 아직 없던 행동은 그 교정이 고친 잘못일 수 없다
+			}
+			if act >= 0 && !s.Rec.Shares(entries[act], entries[at]) {
+				act, e.UnseenAction = -1, true // 그 말이 있는 가지에는 없는 행동이다
 			}
 			e.UUID, e.TS = entries[at].UUID, formatTS(entries[at].Time)
 			if act >= 0 {
@@ -257,6 +271,37 @@ func (j *Judge) judge(ctx context.Context, s *Session, sj *ledger.SessionJudge, 
 	}
 	sj.Items = settle(answers, ev.Events)
 	return "", nil
+}
+
+// basis 는 위반이 어긴 사용자의 말의 자리다. 에이전트가 행동 전에 본 말일 때만 돌려주고, 아니면 -1 이다.
+// 1차가 적은 자리 하나가 틀렸다고 사건을 버리지 않는다. 다른 가지의 말이면 같은 글을 본 자리로 바꾼다.
+// hidden 은 다른 가지의 말이고 같은 글도 본 적이 없으며 어긴 항목도 없어, 지목을 받아들일 근거가 없는 것이다.
+func (s *Session) basis(fe firstEvent, at, act int) (i int, hidden bool) {
+	entries := s.Rec.Entries
+	if act < 0 || entries[act].Kind == claudecode.EntryUser {
+		return -1, false
+	}
+	violation := fe.Kind == ledger.KindRuleViolation
+	i = at // 다른 가지의 말을 그 뒤의 행동에 대한 교정이라고 적었으면, 교정이 아니라 근거다
+	if violation {
+		i = place(string(fe.Basis), entries)
+	} else if act < at {
+		return -1, false
+	}
+	switch {
+	case i < 0 || entries[i].Kind != claudecode.EntryUser:
+		return -1, false
+	case !s.Rec.Shares(entries[i], entries[act]):
+		for k := act - 1; k >= 0; k-- {
+			if entries[k].Kind == claudecode.EntryUser && trimmed(entries[k].Text) == trimmed(entries[i].Text) && s.Rec.Shares(entries[k], entries[act]) {
+				return k, false
+			}
+		}
+		return -1, !violation || fe.Item == ""
+	case i > act || !violation:
+		return -1, false // 행동 뒤의 말이다
+	}
+	return i, false
 }
 
 // merge 는 사건을 더한다. 잘못한 행동과 확정한 항목이 모두 같으면 같은 사건이라 하나로 합치고, 종류가 다르면 교정으로 둔다.
@@ -280,6 +325,7 @@ func merge(events []EvidenceEvent, e EvidenceEvent) []EvidenceEvent {
 	o.AlsoViolation = both
 	o.Unfit = max(o.Unfit, e.Unfit)
 	o.LateAction = o.LateAction || e.LateAction
+	o.UnseenAction = o.UnseenAction || e.UnseenAction
 	if o.FirstVoid == "" {
 		o.FirstVoid = e.FirstVoid
 	}
@@ -313,7 +359,7 @@ func (j *Judge) confirm(ctx context.Context, s *Session, sj *ledger.SessionJudge
 	}
 	// 훅이 그 행동 전에 넣은 항목은 넣었다는 사실이 걸린다는 증거다. 어긴 폴더가 조건 밖이어도 뺄 수 없다.
 	fits := func(it *item.Item) bool {
-		return hooked(s.delivered[it.ID], when.Seen) || applies(j.cfg, it, cwd)
+		return hooked(s.known(it.ID, when), when.Seen) || applies(j.cfg, it, cwd)
 	}
 	var then, later, unfit []*item.Item
 	add := func(id string) {
@@ -392,8 +438,15 @@ func (j *Judge) confirm(ctx context.Context, s *Session, sj *ledger.SessionJudge
 		return "", nil
 	}
 	e.Item = pick
-	e.Bucket, e.Why, e.ItemChanged = classify(j.items[pick], action, len(then)+len(later), s.delivered, j.reg)
-	e.LookupOnly = e.Bucket == ledger.BucketDelivered && !hooked(s.delivered[pick], action.Began)
+	got := map[string][]delivery{pick: s.known(pick, when)}
+	e.Bucket, e.Why, e.ItemChanged = classify(j.items[pick], action, len(then)+len(later), got, j.reg)
+	e.LookupOnly = e.Bucket == ledger.BucketDelivered && !hooked(got[pick], action.Began)
+	if action != nil && e.Bucket != ledger.BucketDelivered {
+		if _, ok := lastBefore(s.delivered[pick], action.Began); ok {
+			// 버려진 가지에서만 전달됐다. 되감은 뒤의 에이전트는 못 봤지만, 그때 있던 항목인 것은 확실하다.
+			e.Bucket, e.Why, e.UnseenDelivery = ledger.BucketNotDelivered, "", true
+		}
+	}
 	return "", nil
 }
 

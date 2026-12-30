@@ -59,6 +59,7 @@ type dryRun struct {
 	RecordChars int            `json:"record_chars"`
 	InputChars  int            `json:"input_chars"`
 	Calls       int            `json:"calls"`
+	Rewound     int            `json:"rewound"` // 판정할 것 가운데 대화를 되감은 세션
 	Limit       int            `json:"limit"`
 	LimitChars  int            `json:"limit_input_chars"`
 	LimitCalls  int            `json:"limit_calls"`
@@ -180,6 +181,9 @@ func runJudgeSessions(args []string, stdout, stderr io.Writer) int {
 			d.RecordChars += p.RecordChars
 			d.InputChars += p.InputChars
 			d.Calls += p.Calls
+			if p.Rewinds > 0 {
+				d.Rewound++
+			}
 			if i < limit {
 				d.LimitChars += p.InputChars
 				d.LimitCalls += p.Calls
@@ -190,7 +194,7 @@ func runJudgeSessions(args []string, stdout, stderr io.Writer) int {
 			return 0
 		}
 		fmt.Fprintf(stdout, "대상 세션 %d개, 그중 판정할 것 %d개 (기록을 읽지 못한 것 %d개이고 그중 프롬프트가 한 번 이하인 것 %d개, 옛 판이라 --rejudge 를 기다리는 것 %d개). 날짜는 %s\n", d.Targets, d.Pending, d.Unreadable, d.OnePrompt, d.Held, d.Zone)
-		fmt.Fprintf(stdout, "모두 판정하면: 세션 기록 %d자, 1차 입력 전체 %d자, 1차 호출 %d번\n", d.RecordChars, d.InputChars, d.Calls)
+		fmt.Fprintf(stdout, "모두 판정하면: 세션 기록 %d자, 1차 입력 전체 %d자, 1차 호출 %d번. 대화를 되감은 세션 %d개\n", d.RecordChars, d.InputChars, d.Calls, d.Rewound)
 		fmt.Fprintf(stdout, "이번 상한(%d개)만큼이면: 1차 입력 %d자, 1차 호출 %d번\n", limit, d.LimitChars, d.LimitCalls)
 		fmt.Fprintln(stdout, "2차 호출은 찾은 사건마다 1번씩 더 들고, 미리 알 수 없습니다.")
 		fmt.Fprintln(stdout, "제외:", d.Excluded.Text())

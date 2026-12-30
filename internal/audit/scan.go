@@ -197,7 +197,7 @@ func Scan(home string, cfg *config.Config, rows []ledger.Row, rg Range, now time
 			}
 		}
 		for _, i := range r.Injected {
-			s.delivered[i.ID] = append(s.delivered[i.ID], delivery{at: ts, hash: i.Hash})
+			s.delivered[i.ID] = append(s.delivered[i.ID], delivery{at: ts, hash: i.Hash, event: r.Event})
 		}
 	}
 	good, last := latest(rows)
