@@ -183,7 +183,7 @@ register_judge:
 session_judge:
   # command: [my-model-cli, --model, mid]
   timeout: 300s         # 호출 한 번의 상한. 넘으면 그 세션은 실패이고 다음 실행에서 다시 합니다
-  version: 5            # 지시문이나 모델을 바꾸면 올립니다. 비우면 기본 지시문의 판입니다. 옛 판의 세션은 --rejudge 로 다시 판정합니다
+  version: 6            # 지시문이나 모델을 바꾸면 올립니다. 비우면 기본 지시문의 판입니다. 옛 판의 세션은 --rejudge 로 다시 판정합니다
   settle: 2h            # 마지막 활동 뒤 이만큼 지난 세션만 봅니다
   max_sessions: 20      # 한 번에 판정할 세션 수의 상한(--limit 이 우선)
   chunk_chars: 100000   # 한 번에 넘길 세션 기록의 글자 수

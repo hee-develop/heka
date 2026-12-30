@@ -116,6 +116,10 @@ type Bucket struct {
 	RemovedBy      map[string]counts `json:"removed_item_by,omitempty"` // removed_item 을 지워진 항목이 어떻게 됐는가 → 갈래 → 수로 나눈 것
 	VoidLater      int               `json:"first_void_later"`          // first_void 가운데 그 행동 뒤에 등록된 항목을 고른 것
 	Unfit          int               `json:"unfit_candidates"`          // 조건이 맞지 않아 2차 후보에서 뺀 항목. 찾은 것마다 센 합이다
+	Cut            int               `json:"removed_cut_events"`        // 찾은 것(사건과 불일치) 가운데 지워진 후보가 상한에 걸려 잘린 것
+	Flagged        int               `json:"flagged_item"`              // incidents 가운데 다루는 항목에 풀리지 않은 표시(틀렸거나 낡음)가 달린 것
+	FlaggedBy      counts            `json:"flagged_item_by,omitempty"` // flagged_item 의 갈래 → 수
+	FlaggedItems   int               `json:"flagged_violated"`          // items 의 violated 가운데 그런 표시가 달린 항목의 것
 	OutOfScope     int               `json:"out_of_scope"`              // 적용 대상이 아닌 모델(설정의 model_scope)의 사건. 위의 어느 수에도 들지 않는다
 	OutDisputed    int               `json:"out_of_scope_disputed"`     // 같은 까닭으로 뺀 불일치
 	OutItems       int               `json:"out_of_scope_items"`        // 같은 까닭으로 뺀 필수 항목 판정
@@ -123,8 +127,11 @@ type Bucket struct {
 	Items          Verdicts          `json:"items"`
 }
 
-func (b *Bucket) event(e ledger.JudgedEvent) {
+func (b *Bucket) event(e ledger.JudgedEvent, flagged bool) {
 	b.Unfit += e.Unfit
+	if e.Cut > 0 {
+		b.Cut++
+	}
 	if e.UnseenAction {
 		b.UnseenAction++
 	}
@@ -179,6 +186,10 @@ func (b *Bucket) event(e ledger.JudgedEvent) {
 		return
 	}
 	b.Incidents++
+	if flagged {
+		b.Flagged++
+		b.FlaggedBy.add(e.Bucket)
+	}
 	if e.Removed != "" {
 		b.Removed++
 		if b.RemovedBy == nil {
@@ -198,6 +209,9 @@ func (b *Bucket) event(e ledger.JudgedEvent) {
 	}
 }
 
+// bucketNames 는 갈래를 보고서에 적는 순서와 이름이다.
+var bucketNames = [][2]string{{ledger.BucketDelivered, "전달됐는데 위반"}, {ledger.BucketNotDelivered, "있는데 전달 안 됨"}, {ledger.BucketUnregistered, "미등록"}, {ledger.BucketTimeUnknown, "기준 모름"}}
+
 // removedText 는 지워진 항목이 다루는 사건을 그 항목이 어떻게 됐는가와 갈래로 나눠 적는다.
 func (b *Bucket) removedText() string {
 	if b.Removed == 0 {
@@ -210,7 +224,7 @@ func (b *Bucket) removedText() string {
 			for _, x := range c {
 				n += x
 			}
-			out = append(out, fmt.Sprintf("%s %d(%s)", k[1], n, c.text([][2]string{{ledger.BucketDelivered, "전달됐는데 위반"}, {ledger.BucketNotDelivered, "있는데 전달 안 됨"}, {ledger.BucketUnregistered, "미등록"}, {ledger.BucketTimeUnknown, "기준 모름"}})))
+			out = append(out, fmt.Sprintf("%s %d(%s)", k[1], n, c.text(bucketNames)))
 		}
 	}
 	return ". " + strings.Join(out, ", ") + ". 갈래의 수에 들어 있다. 대체된 항목은 내용이 틀려 버린 것일 수 있다"
@@ -294,6 +308,7 @@ type Options struct {
 	Version     int
 	Scope       []config.ModelScope
 	NoSuchItems []string          // Scope 에 적혔지만 없는 항목
+	Flagged     map[string]bool   // 풀리지 않은 표시가 달린 항목
 	Merged      map[string]string // 지워진 항목 → 합쳐진 항목. Scope 가 옛 id 에도 걸리게 하고, 합쳐진 짝의 어김을 하나로 센다
 }
 
@@ -459,7 +474,7 @@ func Aggregate(sc Scanned, o Options) Report {
 					b.leaveOut(disputed)
 					return
 				}
-				b.event(e)
+				b.event(e, o.Flagged[e.Item])
 				if scoped == scopeUnknown {
 					b.ScopeUnknown++
 				}
@@ -513,6 +528,9 @@ func Aggregate(sc Scanned, o Options) Report {
 					p.b.OutItems++
 				default:
 					p.b.Items.add(it.Verdict)
+					if it.Verdict == ledger.VerdictViolated && o.Flagged[it.ID] {
+						p.b.FlaggedItems++
+					}
 				}
 			}
 			if out {
@@ -684,6 +702,12 @@ func (r Report) Text() string {
 	}
 	fmt.Fprintf(&b, "- 1차 선택 무효 %d: 그 행동 뒤에 등록된 항목을 고름 %d, 그 행동 전에 지워진 항목을 고름 %d, 조건이 맞지 않는 항목을 고름 %d. 2차의 답을 썼다\n", t.FirstVoid, t.VoidLater, t.VoidRemoved, t.FirstVoid-t.VoidLater-t.VoidRemoved)
 	fmt.Fprintf(&b, "- 지금은 지워진 항목이 다루는 사건: %d%s\n", t.Removed, t.removedText())
+	flagged := ""
+	if t.Flagged > 0 {
+		flagged = "(" + t.FlaggedBy.text(bucketNames) + ")"
+	}
+	fmt.Fprintf(&b, "- 풀리지 않은 표시가 달린 항목: 사건 %d%s, 필수 항목의 어김 %d. 틀렸거나 낡았다는 표시이고 AI 도 남긴다. 갈래와 어김의 수에 들어 있다\n", t.Flagged, flagged, t.FlaggedItems)
+	fmt.Fprintf(&b, "- 지워진 후보가 상한에 걸려 잘린 것: %d (사건과 불일치)\n", t.Cut)
 	fmt.Fprintf(&b, "- 조건이 맞지 않아 후보에서 뺀 항목 %d (찾은 것마다 센 합)\n", t.Unfit)
 	fmt.Fprintf(&b, "- 전달됐는데 위반 %d 가운데 전달 뒤 항목이 바뀐 것: %d\n", t.Delivered, t.Changed)
 	fmt.Fprintf(&b, "- 전달됐는데 위반 %d 가운데 훅이 넣은 적 없이 조회로만 본 것: %d\n", t.Delivered, t.LookupOnly)

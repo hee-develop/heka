@@ -74,7 +74,7 @@ func (s *SessionJudge) UnmarshalYAML(n *yaml.Node) error {
 }
 
 // DefaultSessionJudgeVersion 은 기본 지시문의 판이다. 기본 지시문의 뜻을 바꾸면 함께 올린다.
-const DefaultSessionJudgeVersion = 5
+const DefaultSessionJudgeVersion = 6
 
 // DefaultSessionJudgeInstruction 은 1차 호출의 기본 지시문이다. 바꾸면 config.example.yaml 의 글도 함께 바꾼다.
 const DefaultSessionJudgeInstruction = `너는 AI 코딩 에이전트의 세션 기록을 읽고 실수를 찾는 판정기다. [전달된 항목]은 이 세션의 에이전트가 받은 규칙과 지식이고, [기록]은 사용자의 말, 에이전트의 응답, 도구 호출의 요약을 시간 순서로 적은 것이다. 토막마다 앞에 [m숫자] 표와 시각이 있다. 항목에는 등록된 시각과 이 세션에 처음 전달된 시각이 같은 형식으로 적혀 있다.

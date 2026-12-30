@@ -350,7 +350,7 @@ func merge(events []EvidenceEvent, e EvidenceEvent) []EvidenceEvent {
 		e, o = o, e
 	}
 	o.AlsoViolation = both
-	o.Unfit = max(o.Unfit, e.Unfit)
+	o.Unfit, o.Cut = max(o.Unfit, e.Unfit), max(o.Cut, e.Cut)
 	o.LateAction = o.LateAction || e.LateAction
 	o.UnseenAction = o.UnseenAction || e.UnseenAction
 	if o.FirstVoid == "" {
@@ -394,7 +394,7 @@ func (j *Judge) confirm(ctx context.Context, s *Session, sj *ledger.SessionJudge
 		return known && !yes
 	}
 	q.Limit = math.MaxInt32 // 그때 없던 것을 걸러낸 뒤에 위에서부터 자른다
-	past, err := j.old.find(j.cfg, q, func(id string) (bool, bool) { return j.reg.before(id, when.Seen) })
+	past, cut, err := j.old.find(j.cfg, q, func(id string) (bool, bool) { return j.reg.before(id, when.Seen) })
 	if err != nil {
 		return "search", err
 	}
@@ -447,6 +447,11 @@ func (j *Judge) confirm(ctx context.Context, s *Session, sj *ledger.SessionJudge
 	}
 	e.Real, e.SecondItem, e.SecondLater, e.Reason = a.Real, a.Item, a.Later, a.Reason
 	e.Unfit = len(unfit)
+	for _, id := range cut {
+		if s.delivered[id] == nil { // 전달된 것은 위에서 따로 들었다
+			e.Cut++
+		}
+	}
 	// 그 행동을 막을 수 없었던 항목을 고른 1차의 선택은 무효다. 갈린 것으로 치지 않고 2차의 답을 그대로 쓴다.
 	in := func(l []*item.Item, id string) bool {
 		return slices.ContainsFunc(l, func(it *item.Item) bool { return it.ID == id })

@@ -31,13 +31,37 @@ type relation struct {
 	merged bool
 }
 
-// relations 는 검토의 결정에서 지워진 id 와 남은 id 를 읽는다. 여러 번 지웠으면 마지막 것이다.
+// lifeOf 는 원장의 줄이 등록한 항목과 지운 항목이다. 해당하지 않으면 빈 값이다.
+// 등록은 주입되고 조회될 수 있게 된 때다. 대기함에 오른 줄(add pending)은 등록이 아니고, 받아들인 줄(pending keep, replace)이 등록이다.
+// 대기함은 이제 없지만 옛 줄이 남아 있다. replace 는 옛 항목을 은퇴 줄 없이 지웠고, fix 는 있던 항목의 글만 고쳤다.
+func lifeOf(r ledger.Row) (born, died string) {
+	id := func(i int) string {
+		if i < len(r.Injected) {
+			return r.Injected[i].ID
+		}
+		return ""
+	}
+	switch r.Event + " " + r.Moment {
+	case "add added", "pending keep":
+		return id(0), ""
+	case "pending replace":
+		return id(0), id(1)
+	}
+	if r.Event == "retire" {
+		return "", id(0)
+	}
+	return "", ""
+}
+
+// relations 는 검토와 대기함의 결정에서 지워진 id 와 남은 id 를 읽는다. 여러 번 지웠으면 마지막 것이다.
 func relations(rows []ledger.Row) map[string]relation {
 	out := map[string]relation{}
 	for _, r := range rows {
 		switch {
 		case r.Event == "retire" && len(r.Injected) == 1:
 			delete(out, r.Injected[0].ID) // 검토의 줄은 지운 줄 바로 뒤에 온다
+		case r.Event == "pending" && r.Moment == "replace" && len(r.Injected) == 2:
+			out[r.Injected[1].ID] = relation{r.Injected[0].ID, false}
 		case r.Event == "review" && len(r.Injected) == 2:
 			added, target := r.Injected[0].ID, r.Injected[1].ID
 			switch r.Moment {
@@ -91,10 +115,12 @@ func lives(cs []change, rows []ledger.Row) map[string][]lifeEvent {
 		}
 	}
 	for _, row := range rows {
-		added := row.Event == "add" && row.Moment == "added"
-		if (added || row.Event == "retire") && len(row.Injected) > 0 {
-			id := row.Injected[0].ID
-			out[id] = append(out[id], lifeEvent{parseTS(row.TS), added, true})
+		born, died := lifeOf(row)
+		if born != "" {
+			out[born] = append(out[born], lifeEvent{parseTS(row.TS), true, true})
+		}
+		if died != "" {
+			out[died] = append(out[died], lifeEvent{parseTS(row.TS), false, true})
 		}
 	}
 	for _, l := range out {
@@ -341,22 +367,22 @@ func (x *removedIndex) close() {
 }
 
 // find 는 물음에 맞고 그때 없던 것이 아닌 지워진 항목이다. 주제어가 맞은 것은 모두, 낱말 점수로만 잡힌 것은 위에서부터 removedTop 개까지다.
-// 그 자리는 그때 있던 것이 확실한 항목이 먼저 쓰고, 알 수 없는 것은 남은 자리에 든다.
-func (x *removedIndex) find(cfg *config.Config, q lookup.Query, existed func(id string) (yes, known bool)) (ids []string, err error) {
+// 그 자리는 그때 있던 것이 확실한 항목이 먼저 쓰고, 알 수 없는 것은 남은 자리에 든다. cut 은 자리가 없어 빠진 것이다.
+func (x *removedIndex) find(cfg *config.Config, q lookup.Query, existed func(id string) (yes, known bool)) (ids, cut []string, err error) {
 	if x == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	about := map[string]bool{}
 	terms, err := x.ix.AboutMatches(q.Text)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, m := range terms {
 		about[m.ID] = true
 	}
 	res, err := lookup.Find(x.ix, cfg, q)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var sure, unsure []string
 	for _, h := range res.Items {
@@ -371,5 +397,6 @@ func (x *removedIndex) find(cfg *config.Config, q lookup.Query, existed func(id 
 		}
 	}
 	words := append(sure, unsure...)
-	return append(ids, words[:min(len(words), removedTop)]...), nil
+	n := min(len(words), removedTop)
+	return append(ids, words[:n]...), words[n:], nil
 }
