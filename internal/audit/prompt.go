@@ -56,7 +56,14 @@ func (s *Session) times(reg registry, id string) string {
 			at = clock(first) + " (" + ref(i) + " 부터" + s.undelivered(id, first) + ")"
 		}
 	}
-	return "  등록: " + reg.when(id) + "\n  전달: " + at + "\n"
+	gone := ""
+	if g := reg.gone[id]; g != nil {
+		gone = g.note()
+	}
+	for _, g := range reg.gaps[id] {
+		gone += "  없던 때: " + clock(g.from) + " 부터 " + clock(g.to) + " 까지\n"
+	}
+	return "  등록: " + reg.when(id) + "\n" + gone + "  전달: " + at + "\n"
 }
 
 // undelivered 는 전달된 뒤에 되감아, 그 전달을 보지 못한 가지들이다.
@@ -165,16 +172,22 @@ type shown struct {
 }
 
 // firstInput 은 조각 하나의 1차 입력과 거기 적은 항목들을 만든다.
-// 항목은 그 조각이 끝나기 전에 전달됐고 그 조각의 어느 자리에라도 걸리는 것만 적는다. 훅이 이미 넣은 것은 걸린 것이다. 지금 파일이 없는 항목은 주입문을 알 수 없어 뺀다.
+// 항목은 그 조각이 끝나기 전에 전달됐고 그 조각의 어느 자리에라도 걸리는 것만 적는다. 훅이 이미 넣은 것은 걸린 것이다. 지금은 지워진 항목은 전달된 때의 글로 적고, 그것도 알 수 없으면 뺀다.
 func (s *Session) firstInput(cfg *config.Config, items map[string]*item.Item, reg registry, chunks []chunk, n, limit int) (string, []shown) {
 	c, entries := chunks[n], s.Rec.Entries
 	end := entries[c.to].Time
 	if seen := entries[c.to].Seen; seen.After(end) {
 		end = seen
 	}
+	find := func(id string) *item.Item {
+		if g := reg.gone[id]; g != nil && items[id] == nil {
+			return g.text(s.firstDelivery(id))
+		}
+		return items[id]
+	}
 	var ids []string
 	for id := range s.delivered {
-		if items[id] != nil && (hooked(s.delivered[id], end) || s.appliesIn(cfg, items[id], entries[c.from:c.to+1])) && (n == len(chunks)-1 || s.firstDelivery(id).Before(end)) {
+		if it := find(id); it != nil && (hooked(s.delivered[id], end) || s.appliesIn(cfg, it, entries[c.from:c.to+1])) && (n == len(chunks)-1 || s.firstDelivery(id).Before(end)) {
 			ids = append(ids, id)
 		}
 	}
@@ -185,7 +198,7 @@ func (s *Session) firstInput(cfg *config.Config, items map[string]*item.Item, re
 	b.WriteString(strings.TrimRight(cfg.SessionJudge.Instruction, "\n") + facts("", s.repos(cfg, entries[c.from:c.to+1]), models(entries[c.from:c.to+1], c.from)) + s.before(c.from) + "\n[전달된 항목]\n")
 	var list []shown
 	for _, id := range ids {
-		it := items[id]
+		it := find(id)
 		must := "아니오"
 		if it.Must {
 			must = "예"

@@ -19,19 +19,61 @@ const (
 	scopeOut                    // 적용 대상이 아닌 모델이다. 빼서 따로 보인다
 )
 
-// modelScope 는 항목 → 그 항목을 셀 본체 모델의 글롭이다.
-type modelScope map[string][]string
+// modelScope 는 항목마다 셀 본체 모델의 글롭이다. merged 는 지워진 항목 → 합쳐진 항목이다.
+type modelScope struct {
+	globs  map[string][]string
+	merged map[string]string
+}
 
-func newModelScope(list []config.ModelScope) modelScope {
-	m := modelScope{}
+func newModelScope(list []config.ModelScope, merged map[string]string) modelScope {
+	m := modelScope{map[string][]string{}, merged}
 	for _, x := range list {
-		m[x.Item] = x.Models
+		m.globs[x.Item] = x.Models
 	}
 	return m
 }
 
+// at 은 항목에 걸린 글롭이다. 지워진 항목은 제 id 에 적힌 것이 없으면 합쳐진 항목의 것을 따른다.
+func (m modelScope) at(id string) ([]string, bool) {
+	if g, ok := m.globs[id]; ok {
+		return g, true
+	}
+	g, ok := m.globs[m.merged[id]]
+	return g, ok
+}
+
+// about 은 사건이 그 항목이나, 합쳐져 같은 항목이 된 짝의 것인가다.
+func (m modelScope) about(e ledger.JudgedEvent, id string) bool {
+	last := func(x string) string { return cmp.Or(m.merged[x], x) }
+	return slices.ContainsFunc(picks(e), func(x string) bool { return last(x) == last(id) })
+}
+
+// oneViolation 은 합쳐져 같은 항목이 된 필수 항목들의 어김을 하나만 남긴다. 한 규칙을 어긴 것이 여러 번 세이지 않게 한다.
+// 남은 항목의 것을 먼저 두고, 없으면 앞의 것을 둔다. 대상 밖으로 빠질 것과 셀 것은 따로 묶는다.
+func (m modelScope) oneViolation(s *Session, items []ledger.JudgedItem) (out []ledger.JudgedItem) {
+	type group struct {
+		id   string
+		left bool
+	}
+	at := map[group]int{}
+	for _, it := range items {
+		if it.Verdict == ledger.VerdictViolated {
+			g := group{cmp.Or(m.merged[it.ID], it.ID), m.item(s, it) == scopeOut}
+			if i, ok := at[g]; ok {
+				if it.ID == g.id {
+					out[i] = it
+				}
+				continue
+			}
+			at[g] = len(out)
+		}
+		out = append(out, it)
+	}
+	return out
+}
+
 func (m modelScope) of(id, model string) scoping {
-	globs, ok := m[id]
+	globs, ok := m.at(id)
 	switch {
 	case !ok:
 		return scopeIn
@@ -48,7 +90,7 @@ func (m modelScope) of(id, model string) scoping {
 func (m modelScope) event(s *Session, e ledger.JudgedEvent) scoping {
 	ids := picks(e)
 	if len(ids) == 0 {
-		if len(m) > 0 && e.Bucket == ledger.BucketDisputed && e.Why != ledger.WhyBadRef && len(s.Judged.Models) == 0 {
+		if len(m.globs) > 0 && e.Bucket == ledger.BucketDisputed && e.Why != ledger.WhyBadRef && len(s.Judged.Models) == 0 {
 			return scopeUnknown // 고른 항목을 적지 않던 때의 불일치다
 		}
 		return scopeIn
@@ -64,12 +106,12 @@ func (m modelScope) event(s *Session, e ledger.JudgedEvent) scoping {
 // 다만 그 항목의 사건이나 불일치 가운데 모델을 모르는 것이 있으면 그것을 센 것과 맞춰 판정도 센다.
 // 도중에 모델이 바뀐 세션이면 그 항목의 사건(없으면 불일치)을 보고, 그것이 모두 대상 밖일 때만 뺀다.
 func (m modelScope) item(s *Session, it ledger.JudgedItem) scoping {
-	if _, ok := m[it.ID]; !ok {
+	if _, ok := m.at(it.ID); !ok {
 		return scopeIn
 	}
 	names := s.models()
 	if len(names) == 0 || slices.ContainsFunc(s.Judged.Events, func(e ledger.JudgedEvent) bool {
-		return slices.Contains(picks(e), it.ID) && m.of(it.ID, s.model(e)) == scopeUnknown
+		return m.about(e, it.ID) && m.of(it.ID, s.model(e)) == scopeUnknown
 	}) {
 		return scopeUnknown
 	}
@@ -82,7 +124,7 @@ func (m modelScope) item(s *Session, it ledger.JudgedItem) scoping {
 	for _, bucket := range []string{ledger.BucketDelivered, ledger.BucketDisputed} {
 		out, found := scopeOut, false
 		for _, e := range s.Judged.Events {
-			if e.Bucket == bucket && slices.Contains(picks(e), it.ID) {
+			if e.Bucket == bucket && m.about(e, it.ID) {
 				out, found = min(out, m.of(it.ID, s.model(e))), true
 			}
 		}

@@ -27,7 +27,7 @@ func TestSettle(t *testing.T) {
 		"d-kept":     {"na", "kept"},
 		"e-na":       {"na"},
 		"f-missing":  {"kept", "unanswered"},
-	}, []EvidenceEvent{ev(ledger.BucketDelivered, "a-both"), ev(ledger.BucketDelivered, "c-only-ev"), ev(ledger.BucketDisputed, "b-only-ans")})
+	}, []EvidenceEvent{ev(ledger.BucketDelivered, "a-both"), ev(ledger.BucketDelivered, "c-only-ev"), ev(ledger.BucketDisputed, "b-only-ans")}, func(id string) string { return id })
 	want := "[{a-both violated} {b-only-ans split} {c-only-ev split} {d-kept kept} {e-na na} {f-missing unanswered}]"
 	if fmt.Sprint(got) != want {
 		t.Errorf("got  %v\nwant %s", got, want)
