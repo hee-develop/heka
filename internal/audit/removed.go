@@ -25,6 +25,9 @@ import (
 // removedTop 은 낱말 점수로만 잡힌 지워진 후보의 상한이다. 전달된 것과 주제어가 맞은 것은 이 수와 따로 든다(잠정). 지금 있는 항목의 기본 후보 수(session_judge.candidates)와 같다.
 const removedTop = 20
 
+// laterTop 은 낱말 점수로만 잡힌, 행동 뒤에 등록된 후보의 상한이다(잠정). 어느 것이 뽑혀도 갈래가 "미등록"이라 많이 볼 까닭이 적다.
+const laterTop = 5
+
 // relation 은 지워진 항목 대신 남은 항목이다.
 // merged 는 내용이 거기 합쳐졌다는 뜻이다. 아니면 대체된 것이라 내용이 반대일 수도 있다.
 type relation struct {
@@ -370,7 +373,8 @@ func (x *removedIndex) close() {
 }
 
 // find 는 물음에 맞고 그때 없던 것이 아닌 지워진 항목이다. 낱말 점수로만 잡힌 것은 그때 있던 것이 확실한 항목을 먼저 두고 고른다.
-func (x *removedIndex) find(cfg *config.Config, q lookup.Query, existed func(id string) (yes, known bool), fits func(id string) bool) (ids, cut []string, err error) {
+// 전달된 것(delivered)은 부르는 쪽이 모두 넣으므로 자리를 쓰지 않게 뺀다.
+func (x *removedIndex) find(cfg *config.Config, q lookup.Query, existed func(id string) (yes, known bool), delivered, fits func(id string) bool) (ids, cut []string, err error) {
 	if x == nil {
 		return nil, nil, nil
 	}
@@ -378,8 +382,8 @@ func (x *removedIndex) find(cfg *config.Config, q lookup.Query, existed func(id 
 	if err != nil {
 		return nil, nil, err
 	}
-	absent := func(id string) bool { yes, known := existed(id); return known && !yes }
-	about, words = slices.DeleteFunc(about, absent), slices.DeleteFunc(words, absent)
+	drop := func(id string) bool { yes, known := existed(id); return known && !yes || delivered(id) }
+	about, words = slices.DeleteFunc(about, drop), slices.DeleteFunc(words, drop)
 	slices.SortStableFunc(words, func(a, b string) int {
 		_, ka := existed(a)
 		_, kb := existed(b)

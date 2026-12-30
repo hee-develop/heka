@@ -350,7 +350,8 @@ func merge(events []EvidenceEvent, e EvidenceEvent) []EvidenceEvent {
 		e, o = o, e
 	}
 	o.AlsoViolation = both
-	o.Unfit, o.Cut = max(o.Unfit, e.Unfit), max(o.Cut, e.Cut)
+	o.Unfit, o.ThenCut = max(o.Unfit, e.Unfit), max(o.ThenCut, e.ThenCut)
+	o.LaterCut, o.RemovedCut = max(o.LaterCut, e.LaterCut), max(o.RemovedCut, e.RemovedCut)
 	o.LateAction = o.LateAction || e.LateAction
 	o.UnseenAction = o.UnseenAction || e.UnseenAction
 	if o.FirstVoid == "" {
@@ -407,8 +408,19 @@ func (j *Judge) confirm(ctx context.Context, s *Session, sj *ledger.SessionJudge
 	}
 	// 조건이 맞지 않는 항목은 어차피 빠지므로, 낱말 후보의 자리를 쓰지 않게 고를 때 거른다.
 	fitsID := func(id string) bool { it := find(id); return it != nil && fits(it) }
-	words, _ = top(words, c.Candidates, fitsID)
-	past, cut, err := j.old.find(j.cfg, q, func(id string) (bool, bool) { return j.reg.before(id, when.Seen) }, fitsID)
+	// 전달된 항목은 아래에서 모두 들므로 자리를 쓰지 않는다. 나중에 등록된 항목은 상한을 따로 두어 그때 있던 항목을 밀어내지 않게 한다.
+	delivered := func(id string) bool { return s.delivered[id] != nil }
+	var late []string
+	words = slices.DeleteFunc(words, func(id string) bool {
+		if !delivered(id) && registeredLater(id) {
+			late = append(late, id)
+			return true
+		}
+		return delivered(id)
+	})
+	words, thenCut := top(words, c.Candidates, fitsID)
+	late, laterCut := top(late, laterTop, fitsID)
+	past, removedCut, err := j.old.find(j.cfg, q, func(id string) (bool, bool) { return j.reg.before(id, when.Seen) }, delivered, fitsID)
 	if err != nil {
 		return "search", err
 	}
@@ -427,7 +439,7 @@ func (j *Judge) confirm(ctx context.Context, s *Session, sj *ledger.SessionJudge
 			then = append(then, it)
 		}
 	}
-	for _, id := range slices.Concat(about, words, past) {
+	for _, id := range slices.Concat(about, words, late, past) {
 		add(id)
 	}
 	for id := range s.delivered { // 검색이 놓쳤어도 이 세션이 받은 항목은 모두 후보다. 1차가 고른 항목도 여기 든다
@@ -445,12 +457,7 @@ func (j *Judge) confirm(ctx context.Context, s *Session, sj *ledger.SessionJudge
 		return "answer", err
 	}
 	e.Real, e.SecondItem, e.SecondLater, e.Reason = a.Real, a.Item, a.Later, a.Reason
-	e.Unfit = len(unfit)
-	for _, id := range cut {
-		if s.delivered[id] == nil { // 전달된 것은 위에서 따로 들었다
-			e.Cut++
-		}
-	}
+	e.Unfit, e.ThenCut, e.LaterCut, e.RemovedCut = len(unfit), len(thenCut), len(laterCut), len(removedCut)
 	// 그 행동을 막을 수 없었던 항목을 고른 1차의 선택은 무효다. 갈린 것으로 치지 않고 2차의 답을 그대로 쓴다.
 	in := func(l []*item.Item, id string) bool {
 		return slices.ContainsFunc(l, func(it *item.Item) bool { return it.ID == id })

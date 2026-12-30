@@ -128,6 +128,68 @@ func TestUnfitItemsDoNotTakeCandidateSlots(t *testing.T) {
 	}
 }
 
+// 나중에 등록된 항목과 이미 전달된 항목은 점수가 더 높아도 그때 있던 항목의 낱말 자리를 쓰지 않는다.
+func TestLaterAndDeliveredItemsDoNotTakeSlots(t *testing.T) {
+	for _, kind := range []string{"나중에 등록", "이미 전달"} {
+		for _, gone := range []bool{false, true} {
+			name := fmt.Sprint(kind, " 지워짐 ", gone)
+			h := correctionHome(t, "")
+			h.item("live-rule", "남은 글", false)
+			h.item("fit", "낱말", false)
+			h.rows(addRow("2026-11-20T00:00:00.000Z", "fit"))
+			var ids []string
+			at := map[string]string{"나중에 등록": "2026-12-02T00:00:00.000Z", "이미 전달": "2026-11-20T00:00:00.000Z"}[kind]
+			for i := range 22 {
+				ids = append(ids, fmt.Sprintf("word%02d", i))
+				h.item(ids[i], "겹치는 낱말", false)
+				h.rows(addRow(at, ids[i]))
+			}
+			h.commit("2026-12-02T00:00:01Z")
+			if kind == "이미 전달" {
+				h.rows(hookRow("2026-12-01T10:00:30.000Z", "s1", "", ids...))
+			}
+			if gone {
+				h.removeAll("2026-12-05T00:00:00.000Z", "live-rule", append(ids, "fit")...)
+			}
+			h.first("s1", answer(eventJSON("user_correction", "m3", "m2", "가하나 겹치는 낱말", "")))
+			h.confirm("가하나", "fit")
+			e := h.one()
+			expect(t, name, fmt.Sprint(e["bucket"], " ", e["item"]), "not_delivered fit")
+			then, later, _ := strings.Cut(h.input(2), "\n[나중에 등록된 항목]\n")
+			shown, cut := "0 0", "<nil>"
+			switch {
+			case kind == "이미 전달":
+				shown = "22 0" // 전달된 것은 상한과 상관없이 모두 든다
+			case !gone:
+				shown, cut = "0 5", "17"
+			}
+			expect(t, name+": 목록", fmt.Sprint(strings.Count(then, "- id: word"), " ", strings.Count(later, "- id: word")), shown)
+			expect(t, name+": 잘린 수", fmt.Sprint(e["later_cut"], " ", e["then_cut"], " ", e["removed_cut"]), cut+" <nil> <nil>")
+			v := h.total()
+			n := map[bool]string{true: "0", false: "1"}[cut == "<nil>"]
+			expect(t, name+": 집계", fmt.Sprint(v["later_cut_events"], " ", v["then_cut_events"], " ", v["removed_cut_events"]), n+" 0 0")
+			has(t, name+": 보고서", h.report(), "- 낱말 후보가 상한에 걸려 잘린 것: 그때 있던 항목 0, 지워진 항목 0, 나중에 등록된 항목 "+n)
+		}
+	}
+}
+
+// 지금 있는 항목 쪽에서 잘린 수도 원장과 근거 파일에 남는다.
+func TestCutLiveCandidatesAreRecorded(t *testing.T) {
+	h := correctionHome(t, "  candidates: 2\n")
+	for i := range 5 {
+		id := fmt.Sprintf("word%02d", i)
+		h.item(id, "겹치는 낱말", false)
+		h.rows(addRow("2026-11-20T00:00:00.000Z", id))
+	}
+	h.commit("2026-11-20T00:00:01Z")
+	h.first("s1", answer(eventJSON("user_correction", "m3", "m2", "가하나 겹치는 낱말", "")))
+	h.confirm("가하나", "")
+	expect(t, "원장", h.one()["then_cut"], "3")
+	ev, _ := filepath.Glob(filepath.Join(h.home, "audits", "evidence", "*.json"))
+	has(t, "근거 파일", h.read(ev[0]), `"then_cut": 3`)
+	expect(t, "집계", h.total()["then_cut_events"], "1")
+}
+
 // 같은 사건으로 합치면 잘린 수는 큰 쪽을 남긴다.
 func TestMergedEventsKeepTheLargerCut(t *testing.T) {
 	h := correctionHome(t, "")
@@ -169,7 +231,7 @@ func TestCutCandidatesAreRecorded(t *testing.T) {
 		expect(t, "근거의 칸", strings.Contains(h.read(ev[0]), `"removed_cut": 2`), fmt.Sprint(n == 22))
 		found := map[bool]string{true: "1", false: "0"}[n == 22]
 		expect(t, "집계", h.total()["removed_cut_events"], found)
-		has(t, "보고서", h.report(), "- 지워진 후보가 상한에 걸려 잘린 것: "+found)
+		has(t, "보고서", h.report(), "- 낱말 후보가 상한에 걸려 잘린 것: 그때 있던 항목 0, 지워진 항목 "+found+", ")
 	}
 }
 
