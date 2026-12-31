@@ -116,8 +116,8 @@ type Bucket struct {
 	RemovedBy      map[string]counts `json:"removed_item_by,omitempty"` // removed_item 을 지워진 항목이 어떻게 됐는가 → 갈래 → 수로 나눈 것
 	VoidLater      int               `json:"first_void_later"`          // first_void 가운데 그 행동 뒤에 등록된 항목을 고른 것
 	Unfit          int               `json:"unfit_candidates"`          // 조건이 맞지 않아 2차 후보에서 뺀 항목. 찾은 것마다 센 합이다
-	ItemVia        counts            `json:"item_via,omitempty"`        // incidents 가운데 다루는 항목이 있는 것: 그 항목이 후보에 든 까닭 → 수. 적지 않던 때의 것은 unrecorded
-	NearLimit      int               `json:"item_near_limit"`           // item_via 의 words 가운데 순번이 상한의 마지막 4분의 1 안인 것
+	ItemVia        counts            `json:"item_via,omitempty"`        // incidents 가운데 다루는 항목이 있는 것: 2차가 고른 항목이 후보에 든 까닭 → 수(합쳐진 짝에서는 다루는 항목과 다를 수 있다). delivered 는 행동 뒤의 전달도 든다. 적지 않던 때의 것은 unrecorded
+	NearLimit      int               `json:"item_near_limit"`           // item_via 의 words 가운데 2차가 고른 항목의 순번이 상한의 마지막 4분의 1 안인 것
 	Flagged        int               `json:"flagged_item"`              // incidents 가운데 다루는 항목에 풀리지 않은 표시(틀렸거나 낡음)가 달린 것
 	FlaggedBy      counts            `json:"flagged_item_by,omitempty"` // flagged_item 의 갈래 → 수
 	FlaggedItems   int               `json:"flagged_violated"`          // items 의 violated 가운데 그런 표시가 달린 항목의 것
@@ -723,7 +723,7 @@ func (r Report) Text() string {
 	} else {
 		fmt.Fprintf(&b, "- 풀리지 않은 표시가 달린 항목: 사건 %d%s, 필수 항목의 어김 %d. 틀렸거나 낡았다는 표시이고 AI 도 남긴다. 갈래와 어김의 수에 들어 있다\n", t.Flagged, flagged, t.FlaggedItems)
 	}
-	fmt.Fprintf(&b, "- 다루는 항목이 후보에 든 까닭: 전달됨 %d, 주제어 %d, 낱말 점수 %d(그중 상한의 마지막 4분의 1에서 %d), 기록 없음 %d. 다루는 항목이 있는 사건만 센다\n",
+	fmt.Fprintf(&b, "- 2차가 고른 항목이 후보에 든 까닭: 전달됨 %d, 주제어 %d, 낱말 점수 %d(그중 상한의 마지막 4분의 1에서 %d), 기록 없음 %d. 다루는 항목이 있는 사건만 센다. 전달됨은 세션 전체의 전달이라 행동 뒤의 전달도 든다\n",
 		t.ItemVia[ledger.ViaDelivered], t.ItemVia[ledger.ViaAbout], t.ItemVia[ledger.ViaWords], t.NearLimit, t.ItemVia[whyUnrecorded])
 	fmt.Fprintf(&b, "- 조건이 맞지 않아 후보에서 뺀 항목 %d (찾은 것마다 센 합)\n", t.Unfit)
 	fmt.Fprintf(&b, "- 전달됐는데 위반 %d 가운데 전달 뒤 항목이 바뀐 것: %d\n", t.Delivered, t.Changed)

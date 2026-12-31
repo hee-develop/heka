@@ -92,7 +92,7 @@ func TestPickOriginIsAggregated(t *testing.T) {
 	h.rows(addRow("2026-11-20T00:00:00.000Z", "sent"), addRow("2026-11-20T00:00:00.000Z", "named"), hookRow("2026-12-01T10:00:30.000Z", "s1", "", "sent"))
 	h.commit("2026-11-20T00:00:01Z")
 	var events []string
-	for _, c := range [][3]string{{"가하나", " 겹치는 낱말", "word02"}, {"나둘", " 겹치는 낱말", "word03"}, {"다셋", "", "sent"}, {"라넷", " named", "named"}} {
+	for _, c := range [][3]string{{"가하나", " 겹치는 낱말", "word02"}, {"나둘", " 겹치는 낱말", "word03"}, {"다셋", "", "sent"}, {"라넷", " named", "named"}, {"마다섯", "", ""}} { // 끝의 것은 다루는 항목이 없어 까닭을 세지 않는다
 		first := "" // 1차는 전달된 항목만 본다
 		if c[2] == "sent" {
 			first = c[2]
@@ -109,7 +109,7 @@ func TestPickOriginIsAggregated(t *testing.T) {
 		expect(t, k, v[k], "<nil>")
 	}
 	report := h.report()
-	has(t, "보고서", report, "- 다루는 항목이 후보에 든 까닭: 전달됨 1, 주제어 1, 낱말 점수 2(그중 상한의 마지막 4분의 1에서 1), 기록 없음 0.")
+	has(t, "보고서", report, "- 2차가 고른 항목이 후보에 든 까닭: 전달됨 1, 주제어 1, 낱말 점수 2(그중 상한의 마지막 4분의 1에서 1), 기록 없음 0.")
 	expect(t, "잘린 수 줄", strings.Contains(report, "상한에 걸려 잘린"), "false")
 
 	// 옛 줄: 새 칸을 지운다.
@@ -138,7 +138,7 @@ func TestPickOriginIsAggregated(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	expect(t, "지운 사건", stripped, "4")
+	expect(t, "지운 사건", stripped, "5")
 	old := h.total()
 	expect(t, "옛 줄의 까닭", old["item_via"], "map[unrecorded:4]")
 	expect(t, "옛 줄의 상한 가까이", old["item_near_limit"], "0")
