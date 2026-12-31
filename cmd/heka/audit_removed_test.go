@@ -48,6 +48,18 @@ func (h auditHome) remove(ts, id, decision, into string) {
 	h.commit(ts)
 }
 
+// removeAll 은 항목들을 한 커밋으로 지우고 into 에 합쳤다고 남긴다.
+func (h auditHome) removeAll(ts, into string, ids ...string) {
+	h.t.Helper()
+	for _, id := range ids {
+		if err := os.Remove(filepath.Join(h.home, "items", id+".md")); err != nil {
+			h.t.Fatal(err)
+		}
+		h.rows(ledgerRow(ts, "retire", "retire", id), ledgerRow(ts, "review", "merge", id, into))
+	}
+	h.commit(ts)
+}
+
 // removedHome 은 12월 1일의 행동 m2 전에 있던 old-rule 이 12월 5일에 지워진 데이터 폴더다. 남은 new-rule 은 그날 등록됐다.
 func removedHome(t *testing.T, decision, extra string) auditHome {
 	h := correctionHome(t, extra)
@@ -170,24 +182,27 @@ func TestRemovedCandidatesAreCapped(t *testing.T) {
 		h.item(id, "겹치는 낱말", false)
 		h.rows(addRow("2026-11-25T00:00:00.000Z", id))
 	}
+	var ids []string
 	for i := range 8 {
-		add(fmt.Sprintf("word%d-rule", i))
-		add(fmt.Sprintf("topic%d-rule", i))
-		words += fmt.Sprintf(" topic%d-rule", i) // id 가 곧 주제어다
+		ids = append(ids, fmt.Sprintf("topic%d-rule", i))
+		words += " " + ids[i] // id 가 곧 주제어다
+	}
+	for i := range 23 {
+		ids = append(ids, fmt.Sprintf("word%02d-rule", i))
+	}
+	for _, id := range ids {
+		add(id)
 	}
 	h.commit("2026-11-25T00:00:02Z")
-	for i := range 8 {
-		h.remove("2026-12-05T00:00:02.000Z", fmt.Sprintf("word%d-rule", i), "merge", "new-rule")
-		h.remove("2026-12-05T00:00:03.000Z", fmt.Sprintf("topic%d-rule", i), "merge", "new-rule")
-	}
-	h.rows(hookRow("2026-12-01T10:00:30.000Z", "s1", "", "word7-rule"))
+	h.removeAll("2026-12-05T00:00:02.000Z", "new-rule", ids...)
+	h.rows(hookRow("2026-12-01T10:00:30.000Z", "s1", "", "word22-rule"))
 	h.first("s1", answer(eventJSON("user_correction", "m3", "m2", words, "")))
 	h.confirm("가하나", "")
 	h.one()
 	in := h.input(2)
 	expect(t, "주제어가 맞은 것", strings.Count(in, "- id: topic"), "8")
-	if n := strings.Count(in, "  지워짐: ") - 8; n != 6 || !strings.Contains(in, "id: word7-rule") {
-		t.Errorf("낱말과 전달로 든 지워진 후보 %d개, 기대 6개:\n%s", n, in)
+	if n := strings.Count(in, "  지워짐: ") - 8; n != 21 || !strings.Contains(in, "id: word22-rule") {
+		t.Errorf("낱말과 전달로 든 지워진 후보 %d개, 기대 21개:\n%s", n, in)
 	}
 }
 
@@ -386,20 +401,20 @@ func TestCertainRemovedCandidatesComeFirst(t *testing.T) {
 	h.item("sure-rule", "낱말", false)
 	h.rows(addRow("2026-11-20T00:00:00.000Z", "live-rule"), addRow("2026-11-20T00:00:00.000Z", "sure-rule"))
 	h.commit("2026-11-20T00:00:01Z")
-	for i := range 6 {
-		h.item(fmt.Sprintf("vague%d-rule", i), "겹치는 낱말", false)
+	var vague []string
+	for i := range 21 {
+		vague = append(vague, fmt.Sprintf("vague%d-rule", i))
+		h.item(vague[i], "겹치는 낱말", false)
 	}
 	h.commit("2026-12-03T00:00:00Z")
-	for i := range 6 {
-		h.remove("2026-12-05T00:00:00.000Z", fmt.Sprintf("vague%d-rule", i), "merge", "live-rule")
-	}
+	h.removeAll("2026-12-05T00:00:00.000Z", "live-rule", vague...)
 	h.remove("2026-12-05T00:00:01.000Z", "sure-rule", "merge", "live-rule")
 	h.first("s1", answer(eventJSON("user_correction", "m3", "m2", "가하나 겹치는 낱말", "")))
 	h.confirm("가하나", "")
 	h.one()
 	in := h.input(2)
 	expect(t, "확실한 것", strings.Count(in, "- id: sure-rule"), "1")
-	expect(t, "모르는 것", strings.Count(in, "- id: vague"), "4")
+	expect(t, "모르는 것", strings.Count(in, "- id: vague"), "19")
 }
 
 // 합쳐진 두 필수 항목이 모두 어김이어도 한 규칙을 어긴 것이라 1로 센다. 판정 줄은 그대로 둔다. 대체된 짝은 다른 규칙이다.

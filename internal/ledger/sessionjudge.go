@@ -87,6 +87,9 @@ type JudgedEvent struct {
 	AlsoViolation  bool     `json:"also_violation,omitempty"`   // 교정인데 위반으로도 잡힘
 	FirstVoid      string   `json:"first_void,omitempty"`       // 1차의 항목 선택을 무효로 본 까닭
 	Unfit          int      `json:"unfit_candidates,omitempty"` // 조건이 맞지 않아 2차 후보에서 뺀 항목의 수
+	ThenCut        int      `json:"then_cut,omitempty"`         // 낱말로만 잡힌 후보 가운데 상한에 걸려 2차에 넣지 못한 수: 그때 있던(시각 모름 포함), 지금도 있는 항목
+	RemovedCut     int      `json:"removed_cut,omitempty"`      // 같은 수: 그때 있던, 지금은 지워진 항목
+	LaterCut       int      `json:"later_cut,omitempty"`        // 같은 수: 그 행동 뒤에 등록된 항목
 	LateAction     bool     `json:"late_action,omitempty"`      // 교정을 보낸 뒤에 시작한 행동을 1차가 가리켜, 행동을 모르는 것으로 둠
 	UnseenAction   bool     `json:"unseen_action,omitempty"`    // 1차가 다른 가지의 행동을 가리켜, 행동을 모르는 것으로 둠
 	UnseenDelivery bool     `json:"unseen_delivery,omitempty"`  // 항목이 되감아 버린 가지에서만 전달돼, 전달된 것으로 세지 않음

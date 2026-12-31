@@ -116,6 +116,12 @@ type Bucket struct {
 	RemovedBy      map[string]counts `json:"removed_item_by,omitempty"` // removed_item 을 지워진 항목이 어떻게 됐는가 → 갈래 → 수로 나눈 것
 	VoidLater      int               `json:"first_void_later"`          // first_void 가운데 그 행동 뒤에 등록된 항목을 고른 것
 	Unfit          int               `json:"unfit_candidates"`          // 조건이 맞지 않아 2차 후보에서 뺀 항목. 찾은 것마다 센 합이다
+	ThenCut        int               `json:"then_cut_events"`           // 찾은 것(사건과 불일치) 가운데 그때 있던 지금 항목이 상한에 걸려 후보에서 잘린 것
+	RemovedCut     int               `json:"removed_cut_events"`        // 같은 수: 지워진 항목
+	LaterCut       int               `json:"later_cut_events"`          // 같은 수: 행동 뒤에 등록된 항목
+	Flagged        int               `json:"flagged_item"`              // incidents 가운데 다루는 항목에 풀리지 않은 표시(틀렸거나 낡음)가 달린 것
+	FlaggedBy      counts            `json:"flagged_item_by,omitempty"` // flagged_item 의 갈래 → 수
+	FlaggedItems   int               `json:"flagged_violated"`          // items 의 violated 가운데 그런 표시가 달린 항목의 것
 	OutOfScope     int               `json:"out_of_scope"`              // 적용 대상이 아닌 모델(설정의 model_scope)의 사건. 위의 어느 수에도 들지 않는다
 	OutDisputed    int               `json:"out_of_scope_disputed"`     // 같은 까닭으로 뺀 불일치
 	OutItems       int               `json:"out_of_scope_items"`        // 같은 까닭으로 뺀 필수 항목 판정
@@ -123,8 +129,13 @@ type Bucket struct {
 	Items          Verdicts          `json:"items"`
 }
 
-func (b *Bucket) event(e ledger.JudgedEvent) {
+func (b *Bucket) event(e ledger.JudgedEvent, flagged bool) {
 	b.Unfit += e.Unfit
+	for _, c := range []struct{ cut, events *int }{{&e.ThenCut, &b.ThenCut}, {&e.RemovedCut, &b.RemovedCut}, {&e.LaterCut, &b.LaterCut}} {
+		if *c.cut > 0 {
+			*c.events++
+		}
+	}
 	if e.UnseenAction {
 		b.UnseenAction++
 	}
@@ -179,6 +190,10 @@ func (b *Bucket) event(e ledger.JudgedEvent) {
 		return
 	}
 	b.Incidents++
+	if flagged {
+		b.Flagged++
+		b.FlaggedBy.add(e.Bucket)
+	}
 	if e.Removed != "" {
 		b.Removed++
 		if b.RemovedBy == nil {
@@ -198,6 +213,9 @@ func (b *Bucket) event(e ledger.JudgedEvent) {
 	}
 }
 
+// bucketNames 는 갈래를 보고서에 적는 순서와 이름이다.
+var bucketNames = [][2]string{{ledger.BucketDelivered, "전달됐는데 위반"}, {ledger.BucketNotDelivered, "있는데 전달 안 됨"}, {ledger.BucketUnregistered, "미등록"}, {ledger.BucketTimeUnknown, "기준 모름"}}
+
 // removedText 는 지워진 항목이 다루는 사건을 그 항목이 어떻게 됐는가와 갈래로 나눠 적는다.
 func (b *Bucket) removedText() string {
 	if b.Removed == 0 {
@@ -210,7 +228,7 @@ func (b *Bucket) removedText() string {
 			for _, x := range c {
 				n += x
 			}
-			out = append(out, fmt.Sprintf("%s %d(%s)", k[1], n, c.text([][2]string{{ledger.BucketDelivered, "전달됐는데 위반"}, {ledger.BucketNotDelivered, "있는데 전달 안 됨"}, {ledger.BucketUnregistered, "미등록"}, {ledger.BucketTimeUnknown, "기준 모름"}})))
+			out = append(out, fmt.Sprintf("%s %d(%s)", k[1], n, c.text(bucketNames)))
 		}
 	}
 	return ". " + strings.Join(out, ", ") + ". 갈래의 수에 들어 있다. 대체된 항목은 내용이 틀려 버린 것일 수 있다"
@@ -280,9 +298,10 @@ type Report struct {
 	Scope     []config.ModelScope `json:"model_scope,omitempty"`  // 이 집계에 쓴 설정
 	Out       []OutOfScope        `json:"out_of_scope,omitempty"` // 적용 대상이 아닌 모델이라 뺀 것을 항목마다
 	Failures  []Failure           `json:"failures"`
-	Median    int                 `json:"judged_median_chars"`    // 판정한 세션의 기록 글자 수의 중앙값
-	NoHistory int                 `json:"judged_without_history"` // 데이터 폴더의 이력을 읽지 못한 채 판정한 세션
-	Lost      int                 `json:"removed_lost"`           // 판정할 때 옛 글을 찾지 못해 후보에서 빠진 지워진 항목. 세션마다의 수 가운데 가장 큰 것
+	Median    int                 `json:"judged_median_chars"`     // 판정한 세션의 기록 글자 수의 중앙값
+	NoHistory int                 `json:"judged_without_history"`  // 데이터 폴더의 이력을 읽지 못한 채 판정한 세션
+	Lost      int                 `json:"removed_lost"`            // 판정할 때 옛 글을 찾지 못해 후보에서 빠진 지워진 항목. 세션마다의 수 가운데 가장 큰 것
+	NoFlags   bool                `json:"flags_unknown,omitempty"` // 항목을 읽지 못해 flagged 의 수를 모름. 그때 그 수는 0 이다
 	Outside   Outside             `json:"outside_range"`
 	Excluded  Excluded            `json:"excluded"`
 }
@@ -294,8 +313,13 @@ type Options struct {
 	Version     int
 	Scope       []config.ModelScope
 	NoSuchItems []string          // Scope 에 적혔지만 없는 항목
+	Flagged     map[string]bool   // 풀리지 않은 표시가 달린 항목
+	FlagsErr    error             // Flagged 를 알 수 없는 까닭
 	Merged      map[string]string // 지워진 항목 → 합쳐진 항목. Scope 가 옛 id 에도 걸리게 하고, 합쳐진 짝의 어김을 하나로 센다
 }
+
+// flagged 는 항목이나 그것이 합쳐져 남은 항목에 풀리지 않은 표시가 달렸는가다.
+func (o Options) flagged(id string) bool { return o.Flagged[id] || o.Flagged[o.Merged[id]] }
 
 type span struct {
 	b  Bucket
@@ -370,7 +394,7 @@ func zone(loc *time.Location, now time.Time) string {
 // Aggregate 는 훑은 세션의 판정을 모은다.
 func Aggregate(sc Scanned, o Options) Report {
 	r := Report{Zone: zone(sc.Range.loc(), time.Now()), Failures: []Failure{}, Since: sc.Range.Since, Until: sc.Range.Until, By: o.By, Split: o.Split, Warnings: []string{}, Items: []ItemCount{},
-		Versions: map[int]int{}, Excluded: sc.Excluded, Scope: o.Scope}
+		Versions: map[int]int{}, Excluded: sc.Excluded, Scope: o.Scope, NoFlags: o.FlagsErr != nil}
 	scope, dropped := newModelScope(o.Scope, o.Merged), outOfScope{}
 	counted := map[string]bool{} // 대상 밖이 아니어서 센 것이 있는 항목
 	var seen []string            // 집계한 세션의 본체 모델
@@ -459,7 +483,7 @@ func Aggregate(sc Scanned, o Options) Report {
 					b.leaveOut(disputed)
 					return
 				}
-				b.event(e)
+				b.event(e, o.flagged(e.Item))
 				if scoped == scopeUnknown {
 					b.ScopeUnknown++
 				}
@@ -513,6 +537,9 @@ func Aggregate(sc Scanned, o Options) Report {
 					p.b.OutItems++
 				default:
 					p.b.Items.add(it.Verdict)
+					if it.Verdict == ledger.VerdictViolated && o.flagged(it.ID) {
+						p.b.FlaggedItems++
+					}
 				}
 			}
 			if out {
@@ -614,6 +641,9 @@ func (r *Report) warn(o Options) {
 	if r.Lost > 0 {
 		add("지워진 항목 %d개는 옛 글을 찾지 못해 후보에서 빠졌습니다. 그 항목이 다루던 사건은 \"미등록\"으로 세였을 수 있습니다.", r.Lost)
 	}
+	if o.FlagsErr != nil {
+		add("항목을 읽지 못해 틀렸거나 낡았다는 표시가 풀렸는지 모릅니다: %v", o.FlagsErr)
+	}
 	if len(r.Versions) > 1 {
 		add("서로 다른 판으로 판정한 세션이 섞여 있어 앞뒤를 견주기 어렵습니다. --rejudge 로 다시 판정하세요.")
 	} else if n := len(r.Versions); n == 1 && r.Versions[o.Version] == 0 {
@@ -684,6 +714,16 @@ func (r Report) Text() string {
 	}
 	fmt.Fprintf(&b, "- 1차 선택 무효 %d: 그 행동 뒤에 등록된 항목을 고름 %d, 그 행동 전에 지워진 항목을 고름 %d, 조건이 맞지 않는 항목을 고름 %d. 2차의 답을 썼다\n", t.FirstVoid, t.VoidLater, t.VoidRemoved, t.FirstVoid-t.VoidLater-t.VoidRemoved)
 	fmt.Fprintf(&b, "- 지금은 지워진 항목이 다루는 사건: %d%s\n", t.Removed, t.removedText())
+	flagged := ""
+	if t.Flagged > 0 {
+		flagged = "(" + t.FlaggedBy.text(bucketNames) + ")"
+	}
+	if r.NoFlags {
+		b.WriteString("- 풀리지 않은 표시가 달린 항목: 모름\n")
+	} else {
+		fmt.Fprintf(&b, "- 풀리지 않은 표시가 달린 항목: 사건 %d%s, 필수 항목의 어김 %d. 틀렸거나 낡았다는 표시이고 AI 도 남긴다. 갈래와 어김의 수에 들어 있다\n", t.Flagged, flagged, t.FlaggedItems)
+	}
+	fmt.Fprintf(&b, "- 낱말 후보가 상한에 걸려 잘린 것: 그때 있던 항목 %d, 지워진 항목 %d, 나중에 등록된 항목 %d (사건과 불일치)\n", t.ThenCut, t.RemovedCut, t.LaterCut)
 	fmt.Fprintf(&b, "- 조건이 맞지 않아 후보에서 뺀 항목 %d (찾은 것마다 센 합)\n", t.Unfit)
 	fmt.Fprintf(&b, "- 전달됐는데 위반 %d 가운데 전달 뒤 항목이 바뀐 것: %d\n", t.Delivered, t.Changed)
 	fmt.Fprintf(&b, "- 전달됐는데 위반 %d 가운데 훅이 넣은 적 없이 조회로만 본 것: %d\n", t.Delivered, t.LookupOnly)

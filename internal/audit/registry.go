@@ -27,11 +27,12 @@ type registry struct {
 func newRegistry(home string, rows []ledger.Row) registry {
 	r := registry{exact: map[string]time.Time{}, by: map[string]time.Time{}}
 	for _, row := range rows {
-		if row.Event == "add" && row.Moment == "added" && len(row.Injected) > 0 {
-			earliest(r.exact, row.Injected[0].ID, parseTS(row.TS))
+		born, died := lifeOf(row)
+		if born != "" {
+			earliest(r.exact, born, parseTS(row.TS))
 		}
-		if row.Event == "retire" && len(row.Injected) > 0 {
-			earliest(r.by, row.Injected[0].ID, parseTS(row.TS))
+		if died != "" {
+			earliest(r.by, died, parseTS(row.TS))
 		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

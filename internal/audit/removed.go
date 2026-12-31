@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"path"
@@ -21,8 +22,11 @@ import (
 	"github.com/hee-develop/heka/internal/lookup"
 )
 
-// removedTop 은 낱말 점수로만 잡힌 지워진 후보의 상한이다. 전달된 것과 주제어가 맞은 것은 이 수와 따로 든다(잠정).
-const removedTop = 5
+// removedTop 은 낱말 점수로만 잡힌 지워진 후보의 상한이다. 전달된 것과 주제어가 맞은 것은 이 수와 따로 든다(잠정). 지금 있는 항목의 기본 후보 수(session_judge.candidates)와 같다.
+const removedTop = 20
+
+// laterTop 은 낱말 점수로만 잡힌, 행동 뒤에 등록된 후보의 상한이다(잠정). 어느 것이 뽑혀도 갈래가 "미등록"이라 많이 볼 까닭이 적다.
+const laterTop = 5
 
 // relation 은 지워진 항목 대신 남은 항목이다.
 // merged 는 내용이 거기 합쳐졌다는 뜻이다. 아니면 대체된 것이라 내용이 반대일 수도 있다.
@@ -31,13 +35,39 @@ type relation struct {
 	merged bool
 }
 
-// relations 는 검토의 결정에서 지워진 id 와 남은 id 를 읽는다. 여러 번 지웠으면 마지막 것이다.
+// lifeOf 는 원장의 줄이 등록한 항목과 지운 항목이다. 해당하지 않으면 빈 값이다.
+// 등록은 주입되고 조회될 수 있게 된 때다. 대기함에 오른 줄(add pending)은 등록이 아니고, 받아들인 줄(pending keep, replace)이 등록이다.
+// 대기함은 이제 없지만 옛 줄이 남아 있다. replace 는 옛 항목을 은퇴 줄 없이 지웠고, fix 와 같은 id 로 바꾼 replace 는 있던 항목의 글만 고쳤다.
+func lifeOf(r ledger.Row) (born, died string) {
+	id := func(i int) string {
+		if i < len(r.Injected) {
+			return r.Injected[i].ID
+		}
+		return ""
+	}
+	switch r.Event + " " + r.Moment {
+	case "add added", "pending keep":
+		return id(0), ""
+	case "pending replace":
+		if id(0) != id(1) {
+			return id(0), id(1)
+		}
+	}
+	if r.Event == "retire" {
+		return "", id(0)
+	}
+	return "", ""
+}
+
+// relations 는 검토와 대기함의 결정에서 지워진 id 와 남은 id 를 읽는다. 여러 번 지웠으면 마지막 것이다.
 func relations(rows []ledger.Row) map[string]relation {
 	out := map[string]relation{}
 	for _, r := range rows {
 		switch {
 		case r.Event == "retire" && len(r.Injected) == 1:
 			delete(out, r.Injected[0].ID) // 검토의 줄은 지운 줄 바로 뒤에 온다
+		case r.Event == "pending" && r.Moment == "replace" && len(r.Injected) == 2 && r.Injected[0].ID != r.Injected[1].ID:
+			out[r.Injected[1].ID] = relation{r.Injected[0].ID, false}
 		case r.Event == "review" && len(r.Injected) == 2:
 			added, target := r.Injected[0].ID, r.Injected[1].ID
 			switch r.Moment {
@@ -91,10 +121,12 @@ func lives(cs []change, rows []ledger.Row) map[string][]lifeEvent {
 		}
 	}
 	for _, row := range rows {
-		added := row.Event == "add" && row.Moment == "added"
-		if (added || row.Event == "retire") && len(row.Injected) > 0 {
-			id := row.Injected[0].ID
-			out[id] = append(out[id], lifeEvent{parseTS(row.TS), added, true})
+		born, died := lifeOf(row)
+		if born != "" {
+			out[born] = append(out[born], lifeEvent{parseTS(row.TS), true, true})
+		}
+		if died != "" {
+			out[died] = append(out[died], lifeEvent{parseTS(row.TS), false, true})
 		}
 	}
 	for _, l := range out {
@@ -340,36 +372,67 @@ func (x *removedIndex) close() {
 	_ = os.RemoveAll(x.dir)
 }
 
-// find 는 물음에 맞고 그때 없던 것이 아닌 지워진 항목이다. 주제어가 맞은 것은 모두, 낱말 점수로만 잡힌 것은 위에서부터 removedTop 개까지다.
-// 그 자리는 그때 있던 것이 확실한 항목이 먼저 쓰고, 알 수 없는 것은 남은 자리에 든다.
-func (x *removedIndex) find(cfg *config.Config, q lookup.Query, existed func(id string) (yes, known bool)) (ids []string, err error) {
+// find 는 물음에 맞고 그때 없던 것이 아닌 지워진 항목이다. 낱말 점수로만 잡힌 것은 그때 있던 것이 확실한 항목을 먼저 두고 고른다.
+// 전달된 것(delivered)은 부르는 쪽이 모두 넣으므로 자리를 쓰지 않게 뺀다.
+func (x *removedIndex) find(cfg *config.Config, q lookup.Query, existed func(id string) (yes, known bool), delivered, fits func(id string) bool) (ids, cut []string, err error) {
 	if x == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
-	about := map[string]bool{}
-	terms, err := x.ix.AboutMatches(q.Text)
+	about, words, err := matches(x.ix, cfg, q)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	for _, m := range terms {
-		about[m.ID] = true
-	}
-	res, err := lookup.Find(x.ix, cfg, q)
+	drop := func(id string) bool { yes, known := existed(id); return known && !yes || delivered(id) }
+	about, words = slices.DeleteFunc(about, drop), slices.DeleteFunc(words, drop)
+	slices.SortStableFunc(words, func(a, b string) int {
+		_, ka := existed(a)
+		_, kb := existed(b)
+		switch {
+		case ka == kb:
+			return 0
+		case ka:
+			return -1
+		}
+		return 1
+	})
+	ids, cut = top(words, removedTop, fits)
+	return append(about, ids...), cut, nil
+}
+
+// matches 는 물음에 맞는 항목을 주제어가 맞은 것과 낱말 점수로만 잡힌 것(점수가 높은 순서)으로 나눠 모두 돌려준다.
+func matches(ix *index.Index, cfg *config.Config, q lookup.Query) (about, words []string, err error) {
+	terms, err := ix.AboutMatches(q.Text)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var sure, unsure []string
+	q.Limit = math.MaxInt32
+	res, err := lookup.Find(ix, cfg, q)
+	if err != nil {
+		return nil, nil, err
+	}
 	for _, h := range res.Items {
-		switch yes, known := existed(h.ID); {
-		case known && !yes:
-		case about[h.ID]:
-			ids = append(ids, h.ID)
-		case known:
-			sure = append(sure, h.ID)
-		default:
-			unsure = append(unsure, h.ID)
+		if slices.ContainsFunc(terms, func(m index.AboutMatch) bool { return m.ID == h.ID }) {
+			about = append(about, h.ID)
+		} else {
+			words = append(words, h.ID)
 		}
 	}
-	words := append(sure, unsure...)
-	return append(ids, words[:min(len(words), removedTop)]...), nil
+	return about, words, nil
+}
+
+// top 은 조건이 맞는 것을 앞에서부터 n 개 고른다. 조건이 맞지 않는 것은 자리를 쓰지 않고, 자리가 차기 전에 나온 것만 함께 돌려주어 뺀 수를 세게 한다.
+// cut 은 조건이 맞는데 자리가 없어 빠진 것이다.
+func top(ids []string, n int, fits func(id string) bool) (kept, cut []string) {
+	for _, id := range ids {
+		switch ok := fits(id); {
+		case n > 0:
+			kept = append(kept, id)
+			if ok {
+				n--
+			}
+		case ok:
+			cut = append(cut, id)
+		}
+	}
+	return kept, cut
 }
