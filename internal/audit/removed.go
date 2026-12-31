@@ -374,13 +374,14 @@ func (x *removedIndex) close() {
 
 // find 는 물음에 맞고 그때 없던 것이 아닌 지워진 항목이다. 낱말 점수로만 잡힌 것은 그때 있던 것이 확실한 항목을 먼저 두고 고른다.
 // 전달된 것(delivered)은 부르는 쪽이 모두 넣으므로 자리를 쓰지 않게 뺀다.
-func (x *removedIndex) find(cfg *config.Config, q lookup.Query, existed func(id string) (yes, known bool), delivered, fits func(id string) bool) (ids, cut []string, err error) {
+// 주제어가 맞은 것(about)과 낱말 점수로 고른 것(words)을 나눠 돌려준다.
+func (x *removedIndex) find(cfg *config.Config, q lookup.Query, existed func(id string) (yes, known bool), delivered, fits func(id string) bool) (about, words, cut []string, err error) {
 	if x == nil {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
-	about, words, err := matches(x.ix, cfg, q)
+	about, words, err = matches(x.ix, cfg, q)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	drop := func(id string) bool { yes, known := existed(id); return known && !yes || delivered(id) }
 	about, words = slices.DeleteFunc(about, drop), slices.DeleteFunc(words, drop)
@@ -395,8 +396,8 @@ func (x *removedIndex) find(cfg *config.Config, q lookup.Query, existed func(id 
 		}
 		return 1
 	})
-	ids, cut = top(words, removedTop, fits)
-	return append(about, ids...), cut, nil
+	words, cut = top(words, removedTop, fits)
+	return about, words, cut, nil
 }
 
 // matches 는 물음에 맞는 항목을 주제어가 맞은 것과 낱말 점수로만 잡힌 것(점수가 높은 순서)으로 나눠 모두 돌려준다.

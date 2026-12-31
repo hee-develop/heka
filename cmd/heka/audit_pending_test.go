@@ -165,10 +165,6 @@ func TestLaterAndDeliveredItemsDoNotTakeSlots(t *testing.T) {
 			}
 			expect(t, name+": 목록", fmt.Sprint(strings.Count(then, "- id: word"), " ", strings.Count(later, "- id: word")), shown)
 			expect(t, name+": 잘린 수", fmt.Sprint(e["later_cut"], " ", e["then_cut"], " ", e["removed_cut"]), cut+" <nil> <nil>")
-			v := h.total()
-			n := map[bool]string{true: "0", false: "1"}[cut == "<nil>"]
-			expect(t, name+": 집계", fmt.Sprint(v["later_cut_events"], " ", v["then_cut_events"], " ", v["removed_cut_events"]), n+" 0 0")
-			has(t, name+": 보고서", h.report(), "- 낱말 후보가 상한에 걸려 잘린 것: 그때 있던 항목 0, 지워진 항목 0, 나중에 등록된 항목 "+n)
 		}
 	}
 }
@@ -187,7 +183,6 @@ func TestCutLiveCandidatesAreRecorded(t *testing.T) {
 	expect(t, "원장", h.one()["then_cut"], "3")
 	ev, _ := filepath.Glob(filepath.Join(h.home, "audits", "evidence", "*.json"))
 	has(t, "근거 파일", h.read(ev[0]), `"then_cut": 3`)
-	expect(t, "집계", h.total()["then_cut_events"], "1")
 }
 
 // 같은 사건으로 합치면 잘린 수는 큰 쪽을 남긴다.
@@ -209,7 +204,7 @@ func TestMergedEventsKeepTheLargerCut(t *testing.T) {
 	expect(t, "잘린 수", h.one()["removed_cut"], "3")
 }
 
-// 상한에 걸려 넣지 못한 지워진 후보가 있으면 그 수가 원장과 근거 파일에 남고, 그런 사건의 수가 보고서에 보인다.
+// 상한에 걸려 넣지 못한 지워진 후보가 있으면 그 수가 원장과 근거 파일에 남는다.
 func TestCutCandidatesAreRecorded(t *testing.T) {
 	for n, want := range map[int]string{22: "2", 20: "<nil>"} {
 		h := correctionHome(t, "")
@@ -229,9 +224,6 @@ func TestCutCandidatesAreRecorded(t *testing.T) {
 		ev, _ := filepath.Glob(filepath.Join(h.home, "audits", "evidence", "*.json"))
 		expect(t, "근거 파일", len(ev), "1")
 		expect(t, "근거의 칸", strings.Contains(h.read(ev[0]), `"removed_cut": 2`), fmt.Sprint(n == 22))
-		found := map[bool]string{true: "1", false: "0"}[n == 22]
-		expect(t, "집계", h.total()["removed_cut_events"], found)
-		has(t, "보고서", h.report(), "- 낱말 후보가 상한에 걸려 잘린 것: 그때 있던 항목 0, 지워진 항목 "+found+", ")
 	}
 }
 

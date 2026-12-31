@@ -420,7 +420,7 @@ func (j *Judge) confirm(ctx context.Context, s *Session, sj *ledger.SessionJudge
 	})
 	words, thenCut := top(words, c.Candidates, fitsID)
 	late, laterCut := top(late, laterTop, fitsID)
-	past, removedCut, err := j.old.find(j.cfg, q, func(id string) (bool, bool) { return j.reg.before(id, when.Seen) }, delivered, fitsID)
+	pastAbout, past, removedCut, err := j.old.find(j.cfg, q, func(id string) (bool, bool) { return j.reg.before(id, when.Seen) }, delivered, fitsID)
 	if err != nil {
 		return "search", err
 	}
@@ -439,7 +439,7 @@ func (j *Judge) confirm(ctx context.Context, s *Session, sj *ledger.SessionJudge
 			then = append(then, it)
 		}
 	}
-	for _, id := range slices.Concat(about, words, late, past) {
+	for _, id := range slices.Concat(about, words, late, pastAbout, past) {
 		add(id)
 	}
 	for id := range s.delivered { // 검색이 놓쳤어도 이 세션이 받은 항목은 모두 후보다. 1차가 고른 항목도 여기 든다
@@ -523,6 +523,30 @@ func (j *Judge) confirm(ctx context.Context, s *Session, sj *ledger.SessionJudge
 		return "", nil
 	}
 	e.Item, e.Removed = pick, j.reg.removal(pick)
+	// 뽑힌 항목의 출처는 상한이 알맞은지 보려는 것이라, 2차가 고른 것(second)으로 적는다.
+	if pick != "" {
+		switch {
+		case in(later, second):
+			e.ItemList = ledger.ListLater
+		case j.items[second] == nil:
+			e.ItemList = ledger.ListRemoved
+		default:
+			e.ItemList = ledger.ListThen
+		}
+		e.ItemVia = ledger.ViaAbout
+		if delivered(second) {
+			e.ItemVia = ledger.ViaDelivered
+		} else {
+			for _, l := range []struct {
+				ids   []string
+				limit int
+			}{{words, c.Candidates}, {late, laterTop}, {past, removedTop}} {
+				if n := rank(l.ids, second, fitsID); n > 0 {
+					e.ItemVia, e.ItemRank, e.ItemLimit = ledger.ViaWords, n, l.limit
+				}
+			}
+		}
+	}
 	got := map[string][]delivery{pick: s.known(pick, when)}
 	e.Bucket, e.Why, e.ItemChanged = classify(find(pick), action, len(then)+len(later), got, j.reg)
 	e.LookupOnly = e.Bucket == ledger.BucketDelivered && !hooked(got[pick], action.Began)
@@ -533,6 +557,20 @@ func (j *Judge) confirm(ctx context.Context, s *Session, sj *ledger.SessionJudge
 		}
 	}
 	return "", nil
+}
+
+// rank 는 top 이 고른 것 가운데 id 의 순번(1부터)이다. 조건이 맞지 않는 것은 자리를 쓰지 않으므로 세지 않는다. 없으면 0 이다.
+func rank(kept []string, id string, fits func(id string) bool) int {
+	n := 0
+	for _, k := range kept {
+		if fits(k) {
+			n++
+			if k == id {
+				return n
+			}
+		}
+	}
+	return 0
 }
 
 // settle 은 조각마다의 답을 필수 항목별 판정 하나로 모으고 확인된 사건과 맞춘다.
