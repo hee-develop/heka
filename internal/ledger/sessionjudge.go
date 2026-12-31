@@ -49,6 +49,20 @@ const (
 	VoidNotApplicable   = "not_applicable"   // 범위·저장소·에이전트 조건이 맞지 않는 항목
 )
 
+// 2차의 후보 목록(ItemList)이다.
+const (
+	ListThen    = "then"    // 그때 있던(등록 시각 모름 포함), 지금도 있는 항목
+	ListRemoved = "removed" // 그때 있었고 지금은 지워진 항목
+	ListLater   = "later"   // 그 행동 뒤에 등록된 항목
+)
+
+// 항목이 후보 목록에 든 까닭(ItemVia)이다.
+const (
+	ViaDelivered = "delivered" // 그 세션에 전달됨
+	ViaAbout     = "about"     // 주제어가 맞음
+	ViaWords     = "words"     // 낱말 점수. 이것에만 상한이 걸린다
+)
+
 // 지워진 항목의 내용이 어떻게 됐는가다.
 const (
 	RemovedMerged   = "merged"   // 다른 항목에 합쳐져 살아 있음
@@ -83,6 +97,10 @@ type JudgedEvent struct {
 	NotApplied     string   `json:"not_applied,omitempty"`      // 불일치인데, 2차가 1차의 항목을 무엇 때문에 적용 대상이 아니라고 보았는가
 	Item           string   `json:"item,omitempty"`             // 사건을 다루는 항목. 없으면 비고, 답이 갈린 사건에는 적지 않는다
 	Picks          []string `json:"picks,omitempty"`            // 불일치에서 1차와 2차가 고른 항목들
+	ItemList       string   `json:"item_list,omitempty"`        // Item 이 있을 때, 2차가 고른 항목이 든 후보 목록(List 값). 합쳐진 짝에서는 Item 이 아니라 2차가 고른 쪽의 것이다
+	ItemVia        string   `json:"item_via,omitempty"`         // 그 항목이 목록에 든 까닭(Via 값). 여럿이면 전달됨, 주제어, 낱말 점수의 순으로 앞의 것
+	ItemRank       int      `json:"item_rank,omitempty"`        // 낱말 점수로 든 것이면 그 목록의 낱말 후보 가운데 순번(1부터). 조건이 맞지 않는 항목은 세지 않는다
+	ItemLimit      int      `json:"item_limit,omitempty"`       // 낱말 점수로 든 것이면 그때 그 목록의 낱말 후보 상한
 	Model          string   `json:"model,omitempty"`            // 잘못한 행동을 한 본체의 모델. 모르면 비고, 이 칸이 없던 때의 줄도 빈다
 	AlsoViolation  bool     `json:"also_violation,omitempty"`   // 교정인데 위반으로도 잡힘
 	FirstVoid      string   `json:"first_void,omitempty"`       // 1차의 항목 선택을 무효로 본 까닭
